@@ -18,6 +18,15 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 function statusPayload(lib: Library, config: MonitorConfig): Record<string, unknown> {
   const lastRun = lib.getLastRun();
   const counts = lib.countByStatus();
+  const papers = lib.listPapers().map((p) => {
+    const quotes = lib.getQuotes(p.id);
+    return {
+      ...p,
+      summaryBullets: p.summary ? p.summary.length : 0,
+      verifiedQuotes: quotes.filter((q) => q.verified).length,
+      droppedQuotes: quotes.filter((q) => !q.verified).length,
+    };
+  });
   return {
     ok: true,
     topic: config.topic,
@@ -32,7 +41,7 @@ function statusPayload(lib: Library, config: MonitorConfig): Record<string, unkn
     // Stage 1 runs are synchronous: a cycle files everything it finds
     // before it returns, so nothing ever waits in a queue.
     queue: [] as string[],
-    papers: lib.listPapers(),
+    papers,
   };
 }
 
@@ -171,7 +180,7 @@ function statusPage(topic: string): string {
     + '  </div>\n'
     + '  <h2>Library</h2>\n'
     + '  <section class="panel" id="libraryPanel" aria-live="polite"></section>\n'
-    + '  <footer>Stage 1 — watch, dedupe, file. PDF fetch, injection screening, summaries, verified quotes and the Friday brief arrive in Stages 2–3. Mock mode uses the 3 real seed papers in fixtures/ and needs no key.</footer>\n'
+    + '  <footer>Stage 2 — watch, dedupe, PDF ingest, injection screen, summaries with quotes verified in code, JSONL trace. Mock mode uses the 3 real seed papers in fixtures/ and needs no key; live summaries use OpenRouter (google/gemma-4-26b-a4b-it:free) with LLM_API_KEY. The Friday brief arrives in Stage 3.</footer>\n'
     + '</div>\n'
     + '<div class="toast-region" id="toasts" aria-live="polite"></div>\n'
     + '<script>\n'
@@ -214,8 +223,14 @@ function statusPage(topic: string): string {
     + '  }\n'
     + '  var rows = papers.map(function (p) {\n'
     + '    var date = p.published ? new Date(p.published).toLocaleDateString() : "";\n'
-    + '    var pill = p.status === "blocked" ? \'<span class="status-pill blocked">blocked</span>\' : \'<span class="status-pill">filed</span>\';\n'
-    + '    return "<tr><td><a href=\\"" + esc(p.source_url) + "\\" target=\\"_blank\\" rel=\\"noopener\\">" + esc(p.title) + "</a><div class=\\"meta\\">" + esc(p.authors.join(", ")) + "</div></td><td data-label=\\"Published\\">" + esc(date) + "</td><td data-label=\\"arXiv ID\\">" + esc(p.arxiv_id) + "</td><td data-label=\\"Status\\">" + pill + "</td></tr>";\n'
+    + '    var pill = p.status === "blocked" ? \'<span class="status-pill blocked">blocked</span>\' : (p.status === "failed" ? \'<span class="status-pill blocked">failed</span>\' : \'<span class="status-pill">filed</span>\');\n'
+    + '    var detail = "";\n'
+    + '    if (p.status === "blocked" || p.status === "failed") {\n'
+    + '      detail = \'<div class="meta">\' + esc(p.blocked_reason || p.status) + \'</div>\';\n'
+    + '    } else if (p.summaryBullets) {\n'
+    + '      detail = \'<div class="meta">\' + esc(String(p.summaryBullets)) + \' bullets · \' + esc(String(p.verifiedQuotes)) + \' verified quotes\' + (p.droppedQuotes ? \' · \' + esc(String(p.droppedQuotes)) + \' dropped\' : \'\') + (p.summary_source ? \' · \' + esc(p.summary_source) : \'\') + \'</div>\';\n'
+    + '    }\n'
+    + '    return "<tr><td><a href=\\"" + esc(p.source_url) + "\\" target=\\"_blank\\" rel=\\"noopener\\">" + esc(p.title) + "</a><div class=\\"meta\\">" + esc(p.authors.join(", ")) + "</div>" + detail + "</td><td data-label=\\"Published\\">" + esc(date) + "</td><td data-label=\\"arXiv ID\\">" + esc(p.arxiv_id) + "</td><td data-label=\\"Status\\">" + pill + "</td></tr>";\n'
     + '  }).join("");\n'
     + '  panel.innerHTML = \'<div class="table-wrap"><table><thead><tr><th>Paper</th><th>Published</th><th>arXiv ID</th><th>Status</th></tr></thead><tbody>\' + rows + "</tbody></table></div>";\n'
     + '}\n'

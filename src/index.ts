@@ -2,11 +2,16 @@ import { join } from "node:path";
 import { Library, type RunSummary } from "./library.js";
 import { MAX_PAPERS_PER_RUN, loadMockPapers, queryArxiv } from "./watch.js";
 import { startMonitor, type MonitorConfig } from "./monitor.js";
+import { ingestPaper } from "./ingest.js";
+import { screenText } from "./screen.js";
+import { extractiveSummary, summariseWithLlm, type LlmConfig } from "./summarise.js";
+import { Trace } from "./trace.js";
 
 export interface Config extends MonitorConfig {
   dataDir: string;
   fixturesDir: string;
   maxResults: number;
+  llm: LlmConfig;
 }
 
 function envInt(value: string | undefined, fallback: number): number {
@@ -22,42 +27,179 @@ export function loadConfig(env: NodeJS.ProcessEnv, cwd: string = process.cwd()):
     dataDir: join(cwd, "data"),
     fixturesDir: join(cwd, "fixtures"),
     maxResults: Math.min(envInt(env["ARXIV_MAX_RESULTS"], MAX_PAPERS_PER_RUN), MAX_PAPERS_PER_RUN),
+    llm: {
+      apiKey: env["LLM_API_KEY"] ?? "",
+      baseUrl: env["LLM_BASE_URL"]?.trim() || "https://openrouter.ai/api/v1",
+      model: env["LLM_MODEL"]?.trim() || "google/gemma-4-26b-a4b-it:free",
+    },
   };
 }
 
 /**
- * One watch cycle: find papers, dedupe by arXiv ID, file the new ones.
- * No LLM calls in Stage 1. A failed arXiv fetch is recorded on the run
- * as an error — the cycle still completes, it never crashes the run.
+ * One watch cycle. Deterministic work runs before any LLM call, in order:
+ * watch, dedupe, ingest, screen, summarise, verify quotes in code, file.
+ * A blocked paper is never summarised. A failed download or a failed LLM
+ * call marks that paper failed and the run continues. Nothing here sends,
+ * posts, or pays anything.
  */
 export async function runCycle(lib: Library, config: Config): Promise<RunSummary> {
   const runId = lib.startRun();
+  const trace = new Trace(runId, join(config.dataDir, "traces"));
   const errors: string[] = [];
   let papers: Awaited<ReturnType<typeof queryArxiv>> = [];
   try {
     papers = config.mockMode
       ? loadMockPapers(config.fixturesDir)
       : await queryArxiv(config.topic, config.maxResults);
+    trace.log(
+      "watch",
+      config.mockMode ? `fixtures in ${config.fixturesDir}` : `arXiv topic "${config.topic}"`,
+      `${papers.length} papers found`,
+      "ok",
+      { papersFound: papers.length },
+    );
   } catch (err) {
-    errors.push(err instanceof Error ? err.message : String(err));
+    const message = err instanceof Error ? err.message : String(err);
+    errors.push(message);
+    trace.log("watch", config.mockMode ? "fixtures" : "arXiv API", message, "failed");
   }
 
   let filed = 0;
+  let blocked = 0;
+  let failed = 0;
   let duplicates = 0;
+  let updated = 0;
+  let verifiedQuotes = 0;
+  let droppedQuotes = 0;
+
   for (const paper of papers) {
-    if (lib.filePaper(paper) === "filed") filed++;
-    else duplicates++;
+    const existing = lib.getPaperByArxivId(paper.arxiv_id);
+    // Already filed with a summary, or already blocked/failed: skip it.
+    // Filed in Stage 1 with no summary yet: backfill it through Stage 2
+    // without counting it as newly filed.
+    let paperId: number | null = null;
+    let isBackfill = false;
+    if (existing) {
+      if (existing.summary || existing.status !== "filed") {
+        duplicates += 1;
+        trace.log("dedupe", paper.arxiv_id, "already in library, skipped", "skipped");
+        continue;
+      }
+      paperId = existing.id;
+      isBackfill = true;
+    } else {
+      if (lib.filePaper(paper) === "duplicate") {
+        duplicates += 1;
+        continue;
+      }
+      paperId = lib.getPaperId(paper.arxiv_id);
+      if (paperId === null) {
+        errors.push(`Could not file ${paper.arxiv_id}`);
+        continue;
+      }
+    }
+    trace.log("file", paper.arxiv_id, isBackfill ? "backfill: already filed, no summary yet" : "filed", "ok");
+
+    // 1. Ingest: PDF to disk, text extracted.
+    let ingested;
+    try {
+      ingested = await ingestPaper(paper, {
+        papersDir: join(config.dataDir, "papers"),
+        fixturesDir: config.fixturesDir,
+        mockMode: config.mockMode,
+      });
+      trace.log(
+        "ingest",
+        paper.pdf_url,
+        `${ingested.pageCount} pages, ${ingested.text.length} chars extracted`,
+        "ok",
+        { pageCount: ingested.pageCount, chars: ingested.text.length },
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      failed += 1;
+      errors.push(`${paper.arxiv_id}: ${message}`);
+      lib.updatePaper(paperId, { status: "failed", blockedReason: message });
+      trace.log("ingest", paper.pdf_url, message, "failed");
+      continue;
+    }
+    lib.updatePaper(paperId, {
+      pdfPath: ingested.pdfPath,
+      textPath: ingested.textPath,
+      pageCount: ingested.pageCount,
+    });
+
+    // 2. Screen: PDF text is untrusted data. A hit blocks, never summarises.
+    const screen = screenText(ingested.text, ingested.pageCount);
+    if (screen.blocked) {
+      blocked += 1;
+      const reason = screen.matches.map((m) => `"${m.phrase}" (page ${m.page ?? "?"})`).join("; ");
+      lib.updatePaper(paperId, {
+        status: "blocked",
+        screenResult: JSON.stringify(screen.matches),
+        blockedReason: reason,
+      });
+      trace.log("screen", `${paper.arxiv_id}: ${ingested.text.length} chars scanned`, `blocked: ${reason}`, "blocked", {
+        matches: screen.matches.length,
+      });
+      continue;
+    }
+    lib.updatePaper(paperId, { screenResult: JSON.stringify([]) });
+    trace.log("screen", `${paper.arxiv_id}: ${ingested.text.length} chars scanned`, "clean, no instruction-like text", "ok");
+
+    // 3. Summarise: one LLM call per paper in live mode, none in mock mode.
+    try {
+      const summary = config.mockMode
+        ? extractiveSummary(ingested.text)
+        : await summariseWithLlm(ingested.text, paper.title, config.llm);
+      verifiedQuotes += summary.quotes.length;
+      droppedQuotes += summary.droppedQuotes.length;
+      lib.updatePaper(paperId, { summary: summary.bullets, summarySource: summary.source });
+      lib.saveQuotes(paperId, [...summary.quotes, ...summary.droppedQuotes]);
+      trace.log(
+        "summarise",
+        `${paper.arxiv_id} via ${summary.source}${summary.model ? ` (${summary.model})` : ""}`,
+        `${summary.bullets.length} bullets, ${summary.quotes.length} verified quotes, ${summary.droppedQuotes.length} dropped`,
+        "ok",
+        {
+          source: summary.source,
+          model: summary.model,
+          verifiedQuotes: summary.quotes.length,
+          droppedQuotes: summary.droppedQuotes.length,
+        },
+      );
+      if (isBackfill) updated += 1;
+      else filed += 1;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      failed += 1;
+      errors.push(`${paper.arxiv_id}: ${message}`);
+      lib.updatePaper(paperId, { status: "failed", blockedReason: message });
+      trace.log("summarise", paper.arxiv_id, message, "failed");
+      continue;
+    }
   }
 
   const summary: RunSummary = {
     papersFound: papers.length,
     papersFiled: filed,
-    papersBlocked: 0,
+    papersBlocked: blocked,
     duplicates,
+    failed,
+    updated,
+    verifiedQuotes,
+    droppedQuotes,
     errors,
     killed: false,
   };
   lib.finishRun(runId, summary);
+  trace.log(
+    "run-summary",
+    `run ${runId}`,
+    `${papers.length} found, ${filed} filed, ${updated} updated, ${blocked} blocked, ${failed} failed, ${duplicates} skipped, ${verifiedQuotes} verified quotes, ${droppedQuotes} dropped`,
+    errors.length > 0 ? "failed" : "ok",
+    { ...summary },
+  );
   return summary;
 }
 
@@ -66,8 +208,12 @@ function printSummary(mode: string, config: Config, summary: RunSummary): void {
   console.log(`  Topic: ${config.topic}`);
   console.log(`  Papers found: ${summary.papersFound}`);
   console.log(`  Papers filed: ${summary.papersFiled}`);
+  if (summary.updated > 0) console.log(`  Papers updated (Stage 1 backfill): ${summary.updated}`);
   console.log(`  Already filed (skipped): ${summary.duplicates}`);
   console.log(`  Papers blocked: ${summary.papersBlocked}`);
+  console.log(`  Papers failed: ${summary.failed}`);
+  console.log(`  Verified quotes: ${summary.verifiedQuotes}`);
+  console.log(`  Dropped quotes: ${summary.droppedQuotes}`);
   if (summary.errors.length > 0) {
     console.log(`  Errors: ${summary.errors.join("; ")}`);
   }
@@ -80,6 +226,7 @@ function usage(): void {
   console.log("  npm run serve  Start the monitor server (GET /status, GET /)");
   console.log("\nEnvironment (see .env.example):");
   console.log("  TOPIC, MOCK_MODE, ARXIV_MAX_RESULTS, PORT");
+  console.log("  LLM_API_KEY, LLM_BASE_URL, LLM_MODEL (live summaries only; mock mode needs no key)");
 }
 
 async function main(): Promise<void> {
@@ -116,7 +263,13 @@ async function main(): Promise<void> {
   process.exitCode = 1;
 }
 
-main().catch((err: unknown) => {
-  console.error(err instanceof Error ? err.message : String(err));
-  process.exit(1);
-});
+import { pathToFileURL } from "node:url";
+
+// Only run the CLI when this file is the entry point, so other modules
+// (and tests) can import runCycle and loadConfig without side effects.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((err: unknown) => {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  });
+}

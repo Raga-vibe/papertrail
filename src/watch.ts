@@ -10,6 +10,8 @@ export interface Paper {
   published: string;
   source_url: string;
   pdf_url: string;
+  /** Mock mode only: the fixture PDF on disk, so ingest needs no download. */
+  localPdfPath?: string;
 }
 
 /** Hard cap: never process more than 10 papers in one run. */
@@ -98,7 +100,8 @@ export async function queryArxiv(topic: string, maxResults: number = MAX_PAPERS_
 /**
  * Mock mode: load the seed papers from fixtures/*.json. These are real
  * arXiv papers on the topic, downloaded at kickoff — real IDs, real
- * metadata, no invented papers. No network needed.
+ * metadata, no invented papers. No network needed. Each paper carries
+ * the path of its fixture PDF so ingest can use it without a download.
  */
 export function loadMockPapers(fixturesDir: string): Paper[] {
   const files = readdirSync(fixturesDir)
@@ -110,6 +113,7 @@ export function loadMockPapers(fixturesDir: string): Paper[] {
     if (!data.arxiv_id || !data.title || !Array.isArray(data.authors) || !data.published) {
       throw new Error(`Fixture ${file} is missing required paper fields`);
     }
+    const pdfFile = join(fixturesDir, file.replace(/\.json$/, ".pdf"));
     papers.push({
       arxiv_id: data.arxiv_id,
       title: data.title,
@@ -117,6 +121,7 @@ export function loadMockPapers(fixturesDir: string): Paper[] {
       published: data.published,
       source_url: data.source_url ?? `https://arxiv.org/abs/${data.arxiv_id}`,
       pdf_url: data.pdf_url ?? `https://arxiv.org/pdf/${data.arxiv_id}`,
+      localPdfPath: pdfFile,
     });
   }
   return papers.slice(0, MAX_PAPERS_PER_RUN);

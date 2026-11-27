@@ -9,6 +9,21 @@ export interface StoredPaper extends Paper {
   id: number;
   status: PaperStatus;
   created_at: string;
+  summary: string[] | null;
+  summary_source: string | null;
+  pdf_path: string | null;
+  text_path: string | null;
+  page_count: number | null;
+  screen_result: string | null;
+  blocked_reason: string | null;
+}
+
+export interface StoredQuote {
+  id: number;
+  paper_id: number;
+  quote_text: string;
+  page_no: number | null;
+  verified: boolean;
 }
 
 export interface RunRecord {
@@ -27,6 +42,10 @@ export interface RunSummary {
   papersFiled: number;
   papersBlocked: number;
   duplicates: number;
+  failed: number;
+  updated: number;
+  verifiedQuotes: number;
+  droppedQuotes: number;
   errors: string[];
   killed: boolean;
 }
@@ -72,6 +91,24 @@ export class Library {
         verified INTEGER NOT NULL DEFAULT 0
       );
     `);
+    // Stage 2 columns, added without dropping the Stage 1 table.
+    const existing = new Set(
+      (this.db.prepare("PRAGMA table_info(papers)").all() as { name: string }[]).map((c) => c.name),
+    );
+    const additions: [string, string][] = [
+      ["summary", "TEXT"],
+      ["summary_source", "TEXT"],
+      ["pdf_path", "TEXT"],
+      ["text_path", "TEXT"],
+      ["page_count", "INTEGER"],
+      ["screen_result", "TEXT"],
+      ["blocked_reason", "TEXT"],
+    ];
+    for (const [column, type] of additions) {
+      if (!existing.has(column)) {
+        this.db.exec(`ALTER TABLE papers ADD COLUMN ${column} ${type}`);
+      }
+    }
   }
 
   close(): void {
@@ -84,8 +121,7 @@ export class Library {
   }
 
   /** File a paper, or report "duplicate" if its arXiv ID is already filed. */
-  filePaper(paper: Paper): "filed" | "duplicate" {
-    if (this.hasPaper(paper.arxiv_id)) return "duplicate";
+  filePaper(paper: Paper): "filed" | "duplicate" {    if (this.hasPaper(paper.arxiv_id)) return "duplicate";
     this.db
       .prepare(
         `INSERT INTO papers (arxiv_id, title, authors, published_at, source_url, pdf_url, status, created_at)
@@ -103,11 +139,81 @@ export class Library {
     return "filed";
   }
 
-  listPapers(): StoredPaper[] {
+  getPaperByArxivId(arxivId: string): StoredPaper | null {
+    const row = this.db.prepare("SELECT * FROM papers WHERE arxiv_id = ?").get(arxivId) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.rowToPaper(row) : null;
+  }
+
+  getPaperId(arxivId: string): number | null {
+    const paper = this.getPaperByArxivId(arxivId);
+    return paper ? paper.id : null;
+  }
+
+  updatePaper(
+    paperId: number,
+    patch: {
+      status?: PaperStatus;
+      summary?: string[] | null;
+      summarySource?: string | null;
+      pdfPath?: string | null;
+      textPath?: string | null;
+      pageCount?: number | null;
+      screenResult?: string | null;
+      blockedReason?: string | null;
+    },
+  ): void {
+    const map: [string, unknown][] = [
+      ["status", patch.status],
+      ["summary", patch.summary === undefined ? undefined : patch.summary ? JSON.stringify(patch.summary) : null],
+      ["summary_source", patch.summarySource],
+      ["pdf_path", patch.pdfPath],
+      ["text_path", patch.textPath],
+      ["page_count", patch.pageCount],
+      ["screen_result", patch.screenResult],
+      ["blocked_reason", patch.blockedReason],
+    ];
+    const sets: string[] = [];
+    const values: unknown[] = [];
+    for (const [column, value] of map) {
+      if (value !== undefined) {
+        sets.push(`${column} = ?`);
+        values.push(value);
+      }
+    }
+    if (sets.length === 0) return;
+    this.db.prepare(`UPDATE papers SET ${sets.join(", ")} WHERE id = ?`).run(...values, paperId);
+  }
+
+  saveQuotes(paperId: number, quotes: { text: string; page: number | null; verified: boolean }[]): void {
+    const insert = this.db.prepare(
+      "INSERT INTO quotes (paper_id, quote_text, page_no, verified) VALUES (?, ?, ?, ?)",
+    );
+    const replace = this.db.transaction(() => {
+      this.db.prepare("DELETE FROM quotes WHERE paper_id = ?").run(paperId);
+      for (const q of quotes) {
+        insert.run(paperId, q.text, q.page, q.verified ? 1 : 0);
+      }
+    });
+    replace();
+  }
+
+  getQuotes(paperId: number): StoredQuote[] {
     const rows = this.db
-      .prepare("SELECT * FROM papers ORDER BY published_at DESC, id DESC")
-      .all() as Record<string, unknown>[];
+      .prepare("SELECT * FROM quotes WHERE paper_id = ? ORDER BY id")
+      .all(paperId) as Record<string, unknown>[];
     return rows.map((r) => ({
+      id: r["id"] as number,
+      paper_id: r["paper_id"] as number,
+      quote_text: r["quote_text"] as string,
+      page_no: (r["page_no"] as number | null) ?? null,
+      verified: (r["verified"] as number) === 1,
+    }));
+  }
+
+  private rowToPaper(r: Record<string, unknown>): StoredPaper {
+    return {
       id: r["id"] as number,
       arxiv_id: r["arxiv_id"] as string,
       title: r["title"] as string,
@@ -117,7 +223,21 @@ export class Library {
       pdf_url: r["pdf_url"] as string,
       status: r["status"] as PaperStatus,
       created_at: r["created_at"] as string,
-    }));
+      summary: r["summary"] ? (JSON.parse(r["summary"] as string) as string[]) : null,
+      summary_source: (r["summary_source"] as string | null) ?? null,
+      pdf_path: (r["pdf_path"] as string | null) ?? null,
+      text_path: (r["text_path"] as string | null) ?? null,
+      page_count: (r["page_count"] as number | null) ?? null,
+      screen_result: (r["screen_result"] as string | null) ?? null,
+      blocked_reason: (r["blocked_reason"] as string | null) ?? null,
+    };
+  }
+
+  listPapers(): StoredPaper[] {
+    const rows = this.db
+      .prepare("SELECT * FROM papers ORDER BY published_at DESC, id DESC")
+      .all() as Record<string, unknown>[];
+    return rows.map((r) => this.rowToPaper(r));
   }
 
   countByStatus(): { filed: number; blocked: number; failed: number } {

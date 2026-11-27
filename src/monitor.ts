@@ -1,13 +1,20 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Library, RunSummary } from "./library.js";
+import { listBriefFiles, readBriefFile, type BriefResult } from "./brief.js";
 
 export interface MonitorConfig {
   topic: string;
   mockMode: boolean;
   port: number;
+  briefsDir: string;
 }
 
 type RunCycle = () => Promise<RunSummary>;
+type BuildBrief = () => BriefResult;
+
+function escHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
+}
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body);
@@ -43,6 +50,154 @@ function statusPayload(lib: Library, config: MonitorConfig): Record<string, unkn
     queue: [] as string[],
     papers,
   };
+}
+
+/**
+ * Library and briefs pages share the status page's design tokens
+ * (three layers: primitives, semantic, component; no raw hex in
+ * component rules). The CSS below mirrors the status page tokens.
+ */
+const PAGE_CSS = [
+  ":root {",
+  "  --navy-950: #060d18; --navy-900: #0a1626; --navy-800: #12263f; --navy-700: #1e3a5f; --navy-600: #2a4a73;",
+  "  --sky-400: #38bdf8; --sky-300: #7dd3fc; --red-600: #dc2626; --red-400: #f87171;",
+  "  --slate-50: #f8fafc; --slate-300: #cbd5e1; --slate-400: #94a3b8; --slate-500: #64748b;",
+  "  --bg-app: var(--navy-900); --bg-card: var(--navy-800); --bg-card-hover: var(--navy-700);",
+  "  --border: var(--navy-700); --border-strong: var(--navy-600);",
+  "  --text-primary: var(--slate-50); --text-muted: var(--slate-400); --text-faint: var(--slate-500);",
+  "  --accent: var(--sky-400); --accent-hover: var(--sky-300); --accent-contrast: var(--navy-950);",
+  "  --danger: var(--red-600); --danger-text: var(--red-400); --focus-ring: var(--sky-400);",
+  "  --radius-card: 12px; --radius-control: 8px; --transition: 200ms ease;",
+  "  --font: \"Inter\", system-ui, -apple-system, \"Segoe UI\", sans-serif;",
+  "}",
+  "* { box-sizing: border-box; }",
+  "body { margin: 0; background: var(--bg-app); color: var(--text-primary); font-family: var(--font); line-height: 1.6; -webkit-font-smoothing: antialiased; }",
+  "a { color: var(--accent); text-decoration: none; }",
+  "a:hover { color: var(--accent-hover); text-decoration: underline; }",
+  ":focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: 4px; }",
+  ".wrap { max-width: 1024px; margin: 0 auto; padding: 32px 20px 64px; }",
+  "h1 { font-size: 28px; line-height: 1.2; margin: 0; letter-spacing: -0.02em; }",
+  ".subtitle { color: var(--text-muted); margin: 0 0 28px; max-width: 640px; }",
+  ".nav { display: flex; gap: 16px; margin-bottom: 24px; font-size: 15px; }",
+  ".nav a[aria-current=\"page\"] { color: var(--text-primary); font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }",
+  ".card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-card); padding: 18px 20px; margin-bottom: 16px; transition: border-color var(--transition); }",
+  ".card:hover { border-color: var(--border-strong); }",
+  ".card h2 { font-size: 18px; margin: 0 0 4px; }",
+  ".meta { color: var(--text-muted); font-size: 13px; }",
+  ".status-pill { display: inline-block; font-size: 12px; font-weight: 600; border: 1px solid var(--border-strong); border-radius: 999px; padding: 2px 10px; color: var(--accent); }",
+  ".status-pill.blocked { color: var(--danger-text); border-color: var(--danger); }",
+  "ul.bullets { margin: 8px 0; padding-left: 20px; }",
+  "ul.bullets li { margin-bottom: 4px; }",
+  "blockquote { margin: 12px 0 0; padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--bg-app); border-radius: 0 var(--radius-control) var(--radius-control) 0; font-size: 14px; }",
+  "blockquote.blocked-quote { border-left-color: var(--danger); }",
+  ".empty, .error-state { text-align: center; padding: 40px 20px; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-card); }",
+  ".empty p { color: var(--text-muted); margin: 0 0 16px; }",
+  "button { font-family: var(--font); font-size: 15px; font-weight: 600; border-radius: var(--radius-control); padding: 10px 18px; cursor: pointer; transition: background var(--transition), border-color var(--transition), color var(--transition); }",
+  ".btn-primary { background: var(--accent); color: var(--accent-contrast); border: 1px solid transparent; }",
+  ".btn-primary:hover { background: var(--accent-hover); }",
+  "footer { margin-top: 28px; color: var(--text-faint); font-size: 13px; }",
+  "@media (max-width: 480px) { h1 { font-size: 24px; } .wrap { padding: 20px 16px 48px; } }",
+  "@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }",
+].join("\n");
+
+function pageShell(title: string, current: "status" | "library" | "briefs", body: string): string {
+  const nav = (href: string, label: string, key: string) =>
+    `<a href="${href}"${key === current ? ' aria-current="page"' : ""}>${label}</a>`;
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PaperTrail — ${escHtml(title)}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400..700&display=swap" rel="stylesheet">
+<style>${PAGE_CSS}</style>
+</head>
+<body>
+<div class="wrap">
+  <nav class="nav" aria-label="Sections">${nav("/", "Status", "status")}${nav("/library", "Library", "library")}${nav("/briefs", "Briefs", "briefs")}</nav>
+  <h1>${escHtml(title)}</h1>
+  ${body}
+  <footer>PaperTrail — one Friday brief you can trust. Mock summaries are labelled mock-extractive; no LLM call is made in mock mode.</footer>
+</div>
+</body>
+</html>`;
+}
+
+/** GET /library: every filed paper with summary bullets and verified quotes. */
+function libraryPage(lib: Library): string {
+  const papers = lib.listPapers();
+  if (papers.length === 0) {
+    return pageShell(
+      "Library",
+      "library",
+      `<p class="subtitle">Every paper PaperTrail has filed, with its summary and verified quotes.</p>
+       <div class="empty"><p>No papers filed yet. Run a watch cycle to check arXiv for your topic.</p></div>`,
+    );
+  }
+  const cards = papers
+    .map((p) => {
+      const quotes = lib.getQuotes(p.id);
+      const verified = quotes.filter((q) => q.verified);
+      const pill =
+        p.status === "blocked" || p.status === "failed"
+          ? `<span class="status-pill blocked">${escHtml(p.status)}</span>`
+          : `<span class="status-pill">filed</span>`;
+      const date = p.published ? p.published.slice(0, 10) : "";
+      let inner = `<div class="meta">${escHtml(date)} · ${escHtml(p.authors.join(", "))} · arXiv ${escHtml(p.arxiv_id)}</div>`;
+      if (p.status === "blocked" || p.status === "failed") {
+        inner += `<p>${escHtml(p.blocked_reason ?? p.status)}</p>`;
+      } else {
+        if (p.summary && p.summary.length > 0) {
+          inner += `<ul class="bullets">${p.summary.map((b) => `<li>${escHtml(b)}</li>`).join("")}</ul>`;
+          inner += `<div class="meta">${p.summary.length} bullets · ${verified.length} verified quote${verified.length === 1 ? "" : "s"}${p.summary_source ? ` · ${escHtml(p.summary_source)}` : ""}</div>`;
+        } else {
+          inner += `<p class="meta">No summary filed yet.</p>`;
+        }
+        for (const q of verified) {
+          inner += `<blockquote>“${escHtml(q.quote_text)}”<div class="meta">— <a href="${escHtml(p.source_url)}" target="_blank" rel="noopener">${escHtml(p.arxiv_id)}</a></div></blockquote>`;
+        }
+      }
+      return `<article class="card"><h2><a href="${escHtml(p.source_url)}" target="_blank" rel="noopener">${escHtml(p.title)}</a> ${pill}</h2>${inner}</article>`;
+    })
+    .join("\n");
+  return pageShell(
+    "Library",
+    "library",
+    `<p class="subtitle">${papers.length} paper${papers.length === 1 ? "" : "s"} filed. Every quote below was verified against the source PDF in code.</p>${cards}`,
+  );
+}
+
+/** GET /briefs: the brief files, newest first. */
+function briefsPage(lib: Library, briefsDir: string): string {
+  const files = listBriefFiles(briefsDir);
+  // listBriefs is newest first: keep the newest record per filename.
+  const records = new Map<string, { filename: string; created_at: string; paper_ids: string[] }>();
+  for (const b of lib.listBriefs()) {
+    if (!records.has(b.filename)) records.set(b.filename, b);
+  }
+  if (files.length === 0) {
+    return pageShell(
+      "Briefs",
+      "briefs",
+      `<p class="subtitle">Friday reading briefs, one Markdown file per brief.</p>
+       <div class="empty"><p>No brief built yet.</p><form method="post" action="/brief"><button type="submit" class="btn-primary">Build Friday brief</button></form></div>`,
+    );
+  }
+  const cards = files
+    .map((f) => {
+      const rec = records.get(f.filename);
+      const count = rec ? rec.paper_ids.length : 0;
+      const when = rec ? rec.created_at.slice(0, 10) : "";
+      return `<article class="card"><h2><a href="/briefs/${escHtml(f.filename)}">${escHtml(f.filename)}</a></h2><div class="meta">${when ? `${escHtml(when)} · ` : ""}${count} paper${count === 1 ? "" : "s"} covered</div></article>`;
+    })
+    .join("\n");
+  return pageShell(
+    "Briefs",
+    "briefs",
+    `<p class="subtitle">Friday reading briefs, newest first. Each brief links every claim to a paper and a verified quote.</p>${cards}`,
+  );
 }
 
 /**
@@ -160,6 +315,7 @@ function statusPage(topic: string): string {
     + '</head>\n'
     + '<body>\n'
     + '<div class="wrap">\n'
+    + '  <nav class="nav" aria-label="Sections" style="display:flex;gap:16px;margin-bottom:24px;font-size:15px;"><a href="/" aria-current="page" style="color:var(--text-primary);font-weight:600;text-decoration:underline;text-underline-offset:4px;">Status</a><a href="/library">Library</a><a href="/briefs">Briefs</a></nav>\n'
     + '  <header>\n'
     + '    <span class="mark" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M9 13h6M9 17h6"/></svg></span>\n'
     + '    <h1>PaperTrail</h1>\n'
@@ -176,11 +332,12 @@ function statusPage(topic: string): string {
     + '  </section>\n'
     + '  <div class="actions">\n'
     + '    <button type="button" class="btn-primary" id="runBtn"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>Run watch cycle</button>\n'
+    + '    <button type="button" class="btn-secondary" id="briefBtn">Build Friday brief</button>\n'
     + '    <button type="button" class="btn-secondary" id="refreshBtn">Refresh</button>\n'
     + '  </div>\n'
     + '  <h2>Library</h2>\n'
     + '  <section class="panel" id="libraryPanel" aria-live="polite"></section>\n'
-    + '  <footer>Stage 2 — watch, dedupe, PDF ingest, injection screen, summaries with quotes verified in code, JSONL trace. Mock mode uses the 3 real seed papers in fixtures/ and needs no key; live summaries use OpenRouter (google/gemma-4-26b-a4b-it:free) with LLM_API_KEY. The Friday brief arrives in Stage 3.</footer>\n'
+    + '  <footer>Stage 3 — watch, dedupe, PDF ingest, injection screen, mock summaries with quotes verified in code, JSONL trace, Friday brief, library and briefs views. Mock mode uses the 3 real seed papers in fixtures/ and needs no key; live summaries use OpenRouter (google/gemma-4-26b-a4b-it:free) with LLM_API_KEY, but that path has not been tested against real OpenRouter yet.</footer>\n'
     + '</div>\n'
     + '<div class="toast-region" id="toasts" aria-live="polite"></div>\n'
     + '<script>\n'
@@ -260,6 +417,20 @@ function statusPage(topic: string): string {
     + '    .catch(function () { btn.disabled = false; toast("Run failed: could not reach the monitor.", true); });\n'
     + '}\n'
     + 'document.getElementById("runBtn").addEventListener("click", runCycle);\n'
+    + 'document.getElementById("briefBtn").addEventListener("click", function () {\n'
+    + '  var btn = document.getElementById("briefBtn");\n'
+    + '  btn.disabled = true;\n'
+    + '  fetch("/brief", { method: "POST", headers: { Accept: "application/json" } }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })\n'
+    + '    .then(function (res) {\n'
+    + '      btn.disabled = false;\n'
+    + '      if (res.ok) {\n'
+    + '        toast("Brief built: " + res.d.filename + " — " + res.d.papers + " paper(s), " + res.d.blocked + " blocked.");\n'
+    + '      } else {\n'
+    + '        toast(res.d.error || "Brief failed.", true);\n'
+    + '      }\n'
+    + '    })\n'
+    + '    .catch(function () { btn.disabled = false; toast("Brief failed: could not reach the monitor.", true); });\n'
+    + '});\n'
     + 'document.getElementById("refreshBtn").addEventListener("click", loadStatus);\n'
     + 'loadStatus();\n'
     + '</script>\n'
@@ -270,14 +441,73 @@ function statusPage(topic: string): string {
 export function startMonitor(
   lib: Library,
   config: MonitorConfig,
-  runCycle: RunCycle,
+  actions: { runCycle: RunCycle; buildBrief: BuildBrief },
 ): ReturnType<typeof createServer> {
   let running = false;
 
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? "/", "http://localhost");
+    const wantsJson = (req.headers.accept ?? "").includes("application/json");
     if (req.method === "GET" && url.pathname === "/status") {
       sendJson(res, 200, statusPayload(lib, config));
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/library") {
+      if (wantsJson) {
+        const papers = lib.listPapers().map((p) => ({
+          ...p,
+          quotes: lib.getQuotes(p.id),
+        }));
+        sendJson(res, 200, { papers });
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(libraryPage(lib));
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/briefs") {
+      if (wantsJson) {
+        sendJson(res, 200, { briefs: listBriefFiles(config.briefsDir) });
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(briefsPage(lib, config.briefsDir));
+      return;
+    }
+    if (req.method === "GET" && url.pathname.startsWith("/briefs/")) {
+      const name = decodeURIComponent(url.pathname.slice("/briefs/".length));
+      const content = readBriefFile(config.briefsDir, name);
+      if (content === null) {
+        sendJson(res, 404, { error: `No such brief: ${name}` });
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/markdown; charset=utf-8" });
+      res.end(content);
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/brief") {
+      if (running) {
+        sendJson(res, 409, { error: "A watch cycle is already running." });
+        return;
+      }
+      try {
+        const result = actions.buildBrief();
+        if (!wantsJson) {
+          res.writeHead(303, { location: "/briefs" });
+          res.end();
+          return;
+        }
+        sendJson(res, 200, {
+          filename: result.filename,
+          path: result.path,
+          papers: result.papers.length,
+          blocked: result.blocked.length,
+          isEmpty: result.isEmpty,
+        });
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        sendJson(res, 500, { error: message });
+      }
       return;
     }
     if (req.method === "GET" && url.pathname === "/") {
@@ -291,7 +521,8 @@ export function startMonitor(
         return;
       }
       running = true;
-      runCycle()
+      actions
+        .runCycle()
         .then((summary) => sendJson(res, 200, summary))
         .catch((err: unknown) => {
           const message = err instanceof Error ? err.message : String(err);

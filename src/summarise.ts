@@ -74,7 +74,11 @@ function splitSentences(text: string): string[] {
     .filter((s) => !/all rights reserved/i.test(s))
     .filter((s) => !/^keywords?:/i.test(s))
     .filter((s) => !/^\d+(\.\d+)*\s/.test(s))
-    .filter((s) => !/[a-z]\d{2}\s[A-Z]/.test(s));
+    .filter((s) => !/[a-z]\d{2}\s[A-Z]/.test(s))
+    // "Abstract" merged into the first sentence by PDF extraction, and
+    // sentence fragments from two-column layout start lowercase.
+    .filter((s) => !/^abstract\b/i.test(s))
+    .filter((s) => /^[A-Z0-9"“]/.test(s));
 }
 
 function scoreSentence(sentence: string, position: number, total: number): number {

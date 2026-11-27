@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { Library, type RunSummary } from "./library.js";
 import { MAX_PAPERS_PER_RUN, loadMockPapers, queryArxiv } from "./watch.js";
 import { startMonitor, type MonitorConfig } from "./monitor.js";
+import { buildBrief, type BriefResult } from "./brief.js";
 import { ingestPaper } from "./ingest.js";
 import { screenText } from "./screen.js";
 import { extractiveSummary, summariseWithLlm, type LlmConfig } from "./summarise.js";
@@ -10,7 +11,10 @@ import { Trace } from "./trace.js";
 export interface Config extends MonitorConfig {
   dataDir: string;
   fixturesDir: string;
+  briefsDir: string;
   maxResults: number;
+  /** "mock" is the current working path (Qeeb, Nov 27): extractive summaries, no LLM call. "llm" is untested live. */
+  summaryMode: "mock" | "llm";
   llm: LlmConfig;
 }
 
@@ -26,7 +30,9 @@ export function loadConfig(env: NodeJS.ProcessEnv, cwd: string = process.cwd()):
     port: envInt(env["PORT"], 3000),
     dataDir: join(cwd, "data"),
     fixturesDir: join(cwd, "fixtures"),
+    briefsDir: join(cwd, "briefs"),
     maxResults: Math.min(envInt(env["ARXIV_MAX_RESULTS"], MAX_PAPERS_PER_RUN), MAX_PAPERS_PER_RUN),
+    summaryMode: (env["SUMMARY_MODE"]?.trim().toLowerCase() ?? "mock") === "llm" ? "llm" : "mock",
     llm: {
       apiKey: env["LLM_API_KEY"] ?? "",
       baseUrl: env["LLM_BASE_URL"]?.trim() || "https://openrouter.ai/api/v1",
@@ -147,11 +153,14 @@ export async function runCycle(lib: Library, config: Config): Promise<RunSummary
     lib.updatePaper(paperId, { screenResult: JSON.stringify([]) });
     trace.log("screen", `${paper.arxiv_id}: ${ingested.text.length} chars scanned`, "clean, no instruction-like text", "ok");
 
-    // 3. Summarise: one LLM call per paper in live mode, none in mock mode.
+    // 3. Summarise: mock extractive summaries by default (SUMMARY_MODE=mock).
+    // Live LLM summaries need SUMMARY_MODE=llm and a key; that path is
+    // untested against real OpenRouter and is not used in this stage.
     try {
-      const summary = config.mockMode
-        ? extractiveSummary(ingested.text)
-        : await summariseWithLlm(ingested.text, paper.title, config.llm);
+      const summary =
+        config.summaryMode === "mock" || config.mockMode
+          ? extractiveSummary(ingested.text)
+          : await summariseWithLlm(ingested.text, paper.title, config.llm);
       verifiedQuotes += summary.quotes.length;
       droppedQuotes += summary.droppedQuotes.length;
       lib.updatePaper(paperId, { summary: summary.bullets, summarySource: summary.source });
@@ -219,13 +228,23 @@ function printSummary(mode: string, config: Config, summary: RunSummary): void {
   }
 }
 
+function printBrief(result: BriefResult): void {
+  console.log(`PaperTrail — Friday brief`);
+  console.log(`  File: ${result.path}`);
+  console.log(`  Papers in this brief: ${result.papers.length}`);
+  console.log(`  Blocked or failed: ${result.blocked.length}`);
+  if (result.isEmpty) console.log("  Nothing new since the last brief.");
+}
+
 function usage(): void {
   console.log("PaperTrail — one Friday brief you can trust.\n");
   console.log("Usage:");
   console.log("  npm run dev    Run one watch cycle (mock mode by default)");
-  console.log("  npm run serve  Start the monitor server (GET /status, GET /)");
+  console.log("  npm run brief  Build the Friday brief from papers filed since the last brief");
+  console.log("  npm run serve  Start the monitor server (GET /status, GET /, GET /library, GET /briefs)");
   console.log("\nEnvironment (see .env.example):");
   console.log("  TOPIC, MOCK_MODE, ARXIV_MAX_RESULTS, PORT");
+  console.log("  SUMMARY_MODE=mock (default, extractive summaries, no LLM) or llm (live summaries, untested)");
   console.log("  LLM_API_KEY, LLM_BASE_URL, LLM_MODEL (live summaries only; mock mode needs no key)");
 }
 
@@ -245,9 +264,23 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (command === "brief") {
+    const lib = new Library(dbPath);
+    try {
+      const result = buildBrief(lib, { briefsDir: config.briefsDir, topic: config.topic });
+      printBrief(result);
+    } finally {
+      lib.close();
+    }
+    return;
+  }
+
   if (command === "serve") {
     const lib = new Library(dbPath);
-    const server = startMonitor(lib, config, () => runCycle(lib, config));
+    const server = startMonitor(lib, config, {
+      runCycle: () => runCycle(lib, config),
+      buildBrief: () => buildBrief(lib, { briefsDir: config.briefsDir, topic: config.topic }),
+    });
     const shutdown = () => {
       server.close(() => {
         lib.close();

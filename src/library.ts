@@ -26,6 +26,13 @@ export interface StoredQuote {
   verified: boolean;
 }
 
+export interface BriefRecord {
+  id: number;
+  filename: string;
+  created_at: string;
+  paper_ids: string[];
+}
+
 export interface RunRecord {
   id: number;
   started_at: string;
@@ -89,6 +96,12 @@ export class Library {
         quote_text TEXT NOT NULL,
         page_no INTEGER,
         verified INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS briefs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        filename TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        paper_ids TEXT NOT NULL DEFAULT '[]'
       );
     `);
     // Stage 2 columns, added without dropping the Stage 1 table.
@@ -249,6 +262,33 @@ export class Library {
       if (row.status in counts) counts[row.status as keyof typeof counts] = row.n;
     }
     return counts;
+  }
+
+  /** Record a brief so the next brief only covers papers not yet briefed. */
+  recordBrief(filename: string, paperIds: string[]): number {
+    const info = this.db
+      .prepare("INSERT INTO briefs (filename, created_at, paper_ids) VALUES (?, ?, ?)")
+      .run(filename, new Date().toISOString(), JSON.stringify(paperIds));
+    return Number(info.lastInsertRowid);
+  }
+
+  listBriefs(): BriefRecord[] {
+    const rows = this.db.prepare("SELECT * FROM briefs ORDER BY id DESC").all() as Record<string, unknown>[];
+    return rows.map((r) => ({
+      id: r["id"] as number,
+      filename: r["filename"] as string,
+      created_at: r["created_at"] as string,
+      paper_ids: JSON.parse((r["paper_ids"] as string) || "[]") as string[],
+    }));
+  }
+
+  /** Every arXiv ID already covered by a brief, so a later brief never repeats it. */
+  getBriefedPaperIds(): Set<string> {
+    const covered = new Set<string>();
+    for (const b of this.listBriefs()) {
+      for (const id of b.paper_ids) covered.add(id);
+    }
+    return covered;
   }
 
   startRun(): number {

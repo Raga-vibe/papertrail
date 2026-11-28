@@ -61,6 +61,30 @@ ls -la briefs/ data/traces/
 
 Expected result on a pass: `npm run dev` files 3 papers (3 found, 3 filed, 9 verified quotes, 0 dropped), a second `npm run dev` files 0 (3 skipped as duplicates), `npm run brief` writes `briefs/brief-2026-11-28.md` with 3 papers, and the whole thing finishes in under 15 minutes from clone. Record the real timings here when it passes, and update `README.md` Stage 5 evidence to say so.
 
+## Attempt 2 - PASSED, Nov 28, 2026
+
+Run by the Stage 5 agent after the user approved the re-run in chat ("Yes, re-run the judge run", Nov 28, 2026 ~07:22 WAT). Same machine, Node v24.22.1, npm v10.9.4. Repo head at clone time: `3312d8b0` ("Stage 5: judge run, docs, demo script"). No `.env` file, no key (`OPENROUTER_API_KEY` unset), defaults (`MOCK_MODE=true`, `SUMMARY_MODE=mock`).
+
+Exact commands, run from `/tmp/papertrail-judge2`:
+
+| Step | Command | Start (UTC) | End (UTC) | Result |
+| --- | --- | --- | --- | --- |
+| 1 | `git clone https://github.com/Raga-vibe/papertrail.git judge` | 06:22:33 | 06:22:37 | OK, 4 s |
+| 2 | `npm install --ignore-scripts` | 06:22:37 | 06:22:40 | OK, 3 s, 23 packages added |
+| 3 | `npm run dev` (run 1) | 06:22:40 | 06:22:49 | OK, 3 found / 3 filed / 0 blocked / 0 failed / 9 verified quotes / 0 dropped |
+| 4 | `npm run brief` | 06:22:49 | 06:22:52 | OK, `briefs/brief-2026-11-28.md`, 3 papers |
+| 5 | `npm run dev` (run 2) | 06:22:52 | 06:22:53 | OK, 3 found / 0 filed / 3 skipped (dedupe) / 0 verified quotes |
+
+Total: clone to brief built in **20 seconds**, far under the 15-minute limit. The whole sequence (including the second dedupe run) finished at 06:22:53 UTC.
+
+### What the trace proves
+
+Trace `data/traces/1.jsonl` (run 1) shows real work, not fixtures-only theatre: each paper's PDF was downloaded live from `arxiv.org/pdf/` and parsed (2611.25599: 36 pages, 113,311 chars; 2611.16378: 21 pages, 70,861 chars; 2609.14744: 55 pages, 187,561 chars), each was screened clean, each summarised `mock-extractive` with 5 bullets, 3 verified quotes, 0 dropped, and the run summary records 3 found, 3 filed, 0 blocked, 0 failed, 9 verified quotes, `killed: false`. Trace check: 0 lines mentioning `llm`, 3 `mock-extractive` summarise lines, so 0 LLM calls. The brief opens with the honest mock label: no LLM was used, and the live LLM path has not been tested against real OpenRouter yet.
+
+### Conclusion
+
+The judge path works from a clean clone with no key: clone, `npm install --ignore-scripts`, `npm run dev`, `npm run brief`, 20 seconds. Attempt 1's install failure is fixed by the `--ignore-scripts` command now in the README. README Stage 5 evidence and limitations updated to record this pass.
+
 ## Visual check (Stage 5)
 
 Run against the dev tree (`~/workspace/papertrail-build`), not the judge clone: `PORT=3123 npm run serve`, then headless Chromium via Playwright (headless shell at `~/.cache/ms-playwright/chromium_headless_shell-1254`), screenshots of `/`, `/library`, `/briefs` at 1440x900 and 390x844. The app runs on localhost, so no proxy relay is needed for it.

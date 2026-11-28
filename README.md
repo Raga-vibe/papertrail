@@ -166,7 +166,8 @@ Mock mode costs nothing and needs no API key and no network. Live arXiv mode cos
 
 ### Stage 5, judge run Nov 28, 2026
 
-- Clean-clone judge run, attempt 1: clone 12 s, then `npm install` failed on `better-sqlite3` (its default `node-gyp rebuild` could not extract the Node headers tarball: `EPERM: fchown`). Nothing else ran. The fix is `npm install --ignore-scripts` in "Quick start" above. Full timings, log, and diagnosis in `judge-run/JUDGE-RUN.md`. A clean-clone re-run with the fixed command is still pending at the time of this write.
+- Clean-clone judge run, attempt 1: clone 12 s, then `npm install` failed on `better-sqlite3` (its default `node-gyp rebuild` could not extract the Node headers tarball: `EPERM: fchown`). Nothing else ran. The fix is `npm install --ignore-scripts` in "Quick start" above.
+- Clean-clone judge run, attempt 2, PASSED Nov 28, 2026: fresh clone of head `3312d8b0`, `npm install --ignore-scripts` 3 s, `npm run dev` 3 found / 3 filed / 9 verified quotes / 0 dropped, `npm run brief` built `briefs/brief-2026-11-28.md` with 3 papers, second run 0 filed / 3 skipped (dedupe). Total clone to brief built: 20 seconds, far under the 15-minute limit. No key set, 0 LLM calls in the trace. Full timings and trace proof in `judge-run/JUDGE-RUN.md`.
 
 ## Tests
 
@@ -205,14 +206,14 @@ Real arXiv IDs in the library: 2611.25599, 2611.16378, 2609.14744 (seed papers, 
 - The status page's "Run watch cycle" button runs one synchronous cycle; there is no background schedule yet.
 - Live arXiv results depend on arXiv being reachable. If it is down, the run records the error and mock mode still works.
 - Papers filed in Stage 1 before Stage 2 existed have no summary until a run backfills them; a fresh clone starts with an empty library, so this only affects the dev database.
-- The clean-clone judge run has not passed yet: attempt 1 failed at `npm install` (see "Stage 5" evidence above and `judge-run/JUDGE-RUN.md`). The install command is fixed in this README; the re-run is pending.
+- The clean-clone judge run PASSED Nov 28, 2026 (attempt 2): 20 seconds from clone to brief built, no key, 0 LLM calls. See "Stage 5" evidence above and `judge-run/JUDGE-RUN.md`.
 
 ## Roadmap
 
 - **Stage 2** - PDF ingest, injection screen, LLM summaries with quote verification in code, JSONL trace. Done Nov 27, 2026.
 - **Stage 3** - Friday brief generator (`briefs/brief-<date>.md`) and library view. Done Nov 27, 2026, mock summaries only, no live LLM calls.
 - **Stage 4** - Kill switch, caps, audit trail, Trap Pack results in `tests/`. Done Nov 28, 2026, mock summaries only, no live LLM calls.
-- **Stage 5** - Judge run from a clean clone, docs, demo video, submit. In progress Nov 28, 2026. Judge run attempt 1 failed at install; fix applied, re-run pending. Demo video still to record.
+- **Stage 5** - Judge run from a clean clone, docs, demo video, submit. Judge run PASSED Nov 28, 2026 (attempt 2, 20 s, no key, 0 LLM calls). Demo video still to record.
 - **Next, after the hackathon** - Semantic Scholar as a second source (allowlisted already, no code yet), a real 6-hour schedule, a live OpenRouter test with a real key, and a semantic injection screen to replace the pattern list. None of these are in this submission.
 
 ## License

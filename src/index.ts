@@ -15,7 +15,7 @@ export interface Config extends MonitorConfig {
   fixturesDir: string;
   briefsDir: string;
   maxResults: number;
-  /** "mock" is the current working path (Qeeb, Nov 27): extractive summaries, no LLM call. "llm" is untested live. */
+  /** "mock" is the current working path (Qeeb, Nov 27): extractive summaries, no LLM call. "llm" was tested live Nov 28, 2026 on Groq. */
   summaryMode: "mock" | "llm";
   llm: LlmConfig;
 }
@@ -55,7 +55,8 @@ export function loadConfig(env: NodeJS.ProcessEnv, cwd: string = process.cwd()):
  * further paper is touched, no LLM call is made, and the run is recorded
  * with killed: true. Caps enforced here: at most 10 papers per run
  * (MAX_PAPERS_PER_RUN, enforced when the papers are fetched), at most
- * 1 LLM call per paper.
+ * 1 LLM summary per paper (up to 3 attempts inside it on transient
+ * failures; a 429 waits 65s, past the per-minute window).
  */
 export async function runCycle(
   lib: Library,
@@ -206,8 +207,8 @@ export async function runCycle(
     trace.log("screen", `${paper.arxiv_id}: ${ingested.text.length} chars scanned`, "clean, no instruction-like text", "ok");
 
     // 3. Summarise: mock extractive summaries by default (SUMMARY_MODE=mock).
-    // Live LLM summaries need SUMMARY_MODE=llm and a key; that path is
-    // untested against real OpenRouter and is not used in this stage.
+    // Live LLM summaries need SUMMARY_MODE=llm and a key; tested live
+    // Nov 28, 2026 against Groq (openai/gpt-oss-120b), 3 of 3 filed.
     // Kill check before the tool call, and the 1-call-per-paper cap.
     if (kill.isKilled()) {
       killed = true;
@@ -313,7 +314,7 @@ function usage(): void {
   console.log("  npm run reset-kill Clear the kill flag so a new run can start (never automatic)");
   console.log("\nEnvironment (see .env.example):");
   console.log("  TOPIC, MOCK_MODE, ARXIV_MAX_RESULTS, PORT");
-  console.log("  SUMMARY_MODE=mock (default, extractive summaries, no LLM) or llm (live summaries, untested)");
+  console.log("  SUMMARY_MODE=mock (default, extractive summaries, no LLM) or llm (live summaries)");
   console.log("  LLM_API_KEY, LLM_BASE_URL, LLM_MODEL (live summaries only; mock mode needs no key)");
 }
 

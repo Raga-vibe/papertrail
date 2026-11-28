@@ -4,8 +4,8 @@ How to run, test, and extend this agent. PaperTrail watches arXiv for one topic,
 
 ## Model
 
-- **Runtime model (live path):** OpenRouter `google/gemma-4-26b-a4b-it:free`, 262,144 context, at `LLM_BASE_URL` `https://openrouter.ai/api/v1`. Free tier is roughly 20 requests/min and 50/day without credits. PaperTrail makes 1 LLM call per paper, so a 10-paper run fits inside the daily limit.
-- **Live path status: UNTESTED against real OpenRouter.** It was tested only against a local fake OpenAI-compatible server. No real key has been used. Do not claim live summary quality is proven.
+- **Runtime model (live path):** any OpenAI-compatible endpoint. Default is OpenRouter `google/gemma-4-26b-a4b-it:free`, 262,144 context, at `LLM_BASE_URL` `https://openrouter.ai/api/v1`. Free tier is roughly 20 requests/min and 50/day without credits. PaperTrail makes 1 LLM summary per paper, so a 10-paper run fits inside the daily limit.
+- **Live path status: TESTED live Nov 28, 2026 against Groq** (`openai/gpt-oss-120b`, `https://api.groq.com/openai/v1`): 3 of 3 papers filed, 5 verified quotes, 1 dropped. One paper first hit a 429 on Groq's 8,000 tokens/min free cap and succeeded after the 65s retry wait. No OpenRouter call has been run yet, so live summary quality on the default model is unproven.
 - **Current working path, by the builder's decision Nov 27, 2026:** mock summaries only (`SUMMARY_MODE=mock`, the default). A deterministic extractive summary is built from sentences in the paper, labelled `mock-extractive`. No LLM call, no key, no network for summaries.
 - The LLM (or the mock extractor) only drafts bullets and candidate quotes. It never decides dedupe, screening, quote verification, filing, or anything outbound. PaperTrail has no email, chat, or payment code.
 
@@ -95,7 +95,7 @@ Kill test (Nov 28, 2026): with a test-only 900 ms pause between papers (`TEST_PA
 
 - **New source:** add a fetcher next to `src/watch.ts`, keep the same paper shape (`arxiv_id`, title, authors, published, source_url, pdf_url), keep the 10-per-run cap, and add its host to `HOST_ALLOWLIST` in `src/safety.ts`. Semantic Scholar is allowlisted already but has no code yet; that is the intended next source.
 - **New screen pattern:** add it to the pattern list in `src/screen.ts`, then re-run `npm run test:traps` and record the new blocked/held counts in `tests/trap-pack/RESULTS.md`. Do not widen the scanner without re-running the pack: the 1 benign false positive (a newsletter quoting injection phrases) is the cost of widening it.
-- **Live LLM:** set `SUMMARY_MODE=llm` and `LLM_API_KEY` in `.env`. The path is untested against real OpenRouter, so test it against a real key first, verify quotes still drop when altered, and update this file and `README.md` with the real result before claiming it works.
+- **Live LLM:** set `SUMMARY_MODE=llm` and `LLM_API_KEY` in `.env`. Tested live Nov 28, 2026 on Groq (`openai/gpt-oss-120b`): 3 of 3 filed, 5 verified quotes, 1 dropped. A 429 waits 65s and retries (up to 3 attempts per paper). The Groq free tier on the tested account caps that model at 8,000 tokens/min, about 2 papers a minute.
 - **Schedule:** runs are manual today (`npm run dev`, the monitor button). A 6-hour timer belongs in `src/index.ts` as a wrapper around `runCycle`, and must respect the kill flag before starting.
 - **Do not add:** email, posting, or payments. The brief is a file only. Anything outbound breaks the safety case in `SAFETY.md`.
 

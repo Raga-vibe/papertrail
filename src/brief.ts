@@ -159,6 +159,7 @@ export function buildBrief(
   }
   const ranked = rankPapers(papers, verifiedCounts);
   const summarySource = papers.length > 0 ? (papers[0].summary_source ?? "mock-extractive") : "mock-extractive";
+  const isLlm = summarySource === "llm";
 
   const lines: string[] = [];
   lines.push(`# Friday Reading Brief — ${date}`);
@@ -166,10 +167,13 @@ export function buildBrief(
   lines.push(`Topic: **${esc(opts.topic)}**. Generated ${now.toISOString()} by PaperTrail.`);
   lines.push("");
   lines.push(
-    "Summaries in this brief are mock extractive summaries: sentences taken verbatim from each paper, " +
-      "labelled `mock-extractive`. No LLM was used to write this brief, and the live LLM summary path " +
-      "has not been tested against real OpenRouter yet. Every quote below was verified against the " +
-      "source PDF text by exact match in code.",
+    isLlm
+      ? "Summaries in this brief were written by a live LLM from the first 12,000 characters of each paper; " +
+          "the model is recorded in the JSONL trace. Every quote below was verified against the " +
+          "source PDF text by exact match in code; quotes that did not match were dropped, never invented."
+      : "Summaries in this brief are mock extractive summaries: sentences taken verbatim from each paper, " +
+          "labelled `mock-extractive`. No LLM was used to write this brief. Every quote below was verified against the " +
+          "source PDF text by exact match in code.",
   );
   lines.push("");
 
@@ -224,7 +228,7 @@ export function buildBrief(
       "open the arXiv link and search the PDF for the quoted sentence.",
   );
   lines.push("- The run that produced this brief is in the JSONL trace under `data/traces/`.");
-  lines.push("- Summary source for the papers in this brief: " + summarySource + " (mock extractive, no LLM used).");
+  lines.push("- Summary source for the papers in this brief: " + summarySource + (isLlm ? " (live LLM summaries)." : " (mock extractive, no LLM used)."));
   lines.push("");
   const markdown = lines.join("\n");
   writeFileSync(path, markdown, "utf-8");

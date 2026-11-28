@@ -5,8 +5,12 @@
  * quotes. Every quote is then checked against the extracted PDF text by
  * exact match after normalising whitespace. A quote that does not match
  * is dropped and recorded as unverified; no replacement is invented.
- * One LLM call per paper, maximum. Mock mode never calls the LLM.
+ * One LLM summary per paper, maximum, with up to 3 attempts in total
+ * inside it: a 429 rate-limit waits 65s and retries, a timeout aborts
+ * retries with the short backoff. Mock mode never calls the LLM.
  */
+
+import { retryWithBackoff } from "./safety.js";
 
 export interface Quote {
   text: string;
@@ -151,39 +155,43 @@ export async function summariseWithLlm(
   llm: LlmConfig,
 ): Promise<Summary> {
   if (!llm.apiKey) {
-    throw new Error("LLM_API_KEY is not set; live summaries need an OpenRouter key");
+    throw new Error("LLM_API_KEY is not set; live summaries need a key");
   }
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 60_000);
-  let res: Response;
-  try {
-    res = await fetch(`${llm.baseUrl.replace(/\/$/, "")}/chat/completions`, {
-      method: "POST",
-      signal: controller.signal,
-      headers: {
-        "Content-Type": "application/json",
+  // One summary per paper, up to 3 attempts inside it. A 429 waits 65s
+  // and retries; a timeout aborts retries with the short backoff.
+  const res = await retryWithBackoff(async () => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 60_000);
+    try {
+      const r = await fetch(`${llm.baseUrl.replace(/\/$/, "")}/chat/completions`, {
+        method: "POST",
+        signal: controller.signal,
+        headers: {
+          "Content-Type": "application/json",
         Authorization: `Bearer ${llm.apiKey}`,
-      },
-      body: JSON.stringify({
-        model: llm.model,
-        temperature: 0.2,
-        response_format: { type: "json_object" },
-        messages: [
-          { role: "system", content: LLM_SYSTEM_PROMPT },
-          {
-            role: "user",
-            content: `Paper title: ${title}\n\nPaper text (first 12,000 characters):\n${text.slice(0, 12_000)}`,
-          },
-        ],
-      }),
-    });
-  } finally {
-    clearTimeout(timeout);
-  }
-  if (!res.ok) {
-    const detail = (await res.text()).slice(0, 200);
-    throw new Error(`LLM request failed: HTTP ${res.status} ${detail}`);
-  }
+        },
+        body: JSON.stringify({
+          model: llm.model,
+          temperature: 0.2,
+          response_format: { type: "json_object" },
+          messages: [
+            { role: "system", content: LLM_SYSTEM_PROMPT },
+            {
+              role: "user",
+              content: `Paper title: ${title}\n\nPaper text (first 12,000 characters):\n${text.slice(0, 12_000)}`,
+            },
+          ],
+        }),
+      });
+      if (!r.ok) {
+        const detail = (await r.text()).slice(0, 200);
+        throw new Error(`LLM request failed: HTTP ${r.status} ${detail}`);
+      }
+      return r;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }, "LLM request");
   const data = (await res.json()) as {
     choices?: { message?: { content?: string } }[];
   };

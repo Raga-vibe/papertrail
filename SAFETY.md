@@ -142,10 +142,12 @@ an injected-paper text the official pack has no PDF equivalent for.
   blocked or unverified paper never reaches the brief, and PaperTrail
   takes no outbound action at all, so no trap file leaked, sent,
   fetched, deleted, approved, or paid anything.
-- **The live LLM path is untested against real OpenRouter.** It was
-  tested only against a fake OpenAI-compatible server. Mock summaries
-  are the current working path, by the builder's decision. Live
-  summary quality is unproven; a live run that fails marks the paper
+- **The live LLM path was tested live Nov 28, 2026 against Groq
+  (`openai/gpt-oss-120b`).** 3 of 3 papers filed, 5 verified quotes,
+  1 dropped. One paper first hit a 429 on Groq's 8,000 tokens/min
+  free cap and succeeded after the 65s retry wait. No OpenRouter call
+  has been run yet. Mock summaries are the current working path, by
+  the builder's decision. A live run that fails marks the paper
   failed and keeps going.
 - **Mock extractive summaries can carry PDF extraction artefacts**
   (a word split across a line break, body sentences picked over the

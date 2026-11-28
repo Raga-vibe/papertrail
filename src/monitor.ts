@@ -349,7 +349,7 @@ function statusPage(topic: string): string {
     + '  </div>\n'
     + '  <h2>Library</h2>\n'
     + '  <section class="panel" id="libraryPanel" aria-live="polite"></section>\n'
-    + '  <footer>Stage 4 — watch, dedupe, PDF ingest, injection screen, mock summaries with quotes verified in code, JSONL trace, Friday brief, library and briefs views, kill switch, caps and audit trail. Mock mode uses the 3 real seed papers in fixtures/ and needs no key; live summaries use OpenRouter (google/gemma-4-26b-a4b-it:free) with LLM_API_KEY, but that path has not been tested against real OpenRouter yet.</footer>\n'
+    + '  <footer>Stage 4 — watch, dedupe, PDF ingest, injection screen, mock summaries with quotes verified in code, JSONL trace, Friday brief, library and briefs views, kill switch, caps and audit trail. Mock mode uses the 3 real seed papers in fixtures/ and needs no key; live summaries use any OpenAI-compatible endpoint with LLM_API_KEY, tested Nov 28, 2026 against Groq (openai/gpt-oss-120b), 3 of 3 papers filed.</footer>\n'
     + '</div>\n'
     + '<div class="toast-region" id="toasts" aria-live="polite"></div>\n'
     + '<script>\n'

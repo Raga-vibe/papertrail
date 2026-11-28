@@ -7,6 +7,8 @@ import { ingestPaper } from "./ingest.js";
 import { screenText } from "./screen.js";
 import { extractiveSummary, summariseWithLlm, type LlmConfig } from "./summarise.js";
 import { Trace } from "./trace.js";
+import { KillSwitch } from "./kill.js";
+import { MAX_LLM_CALLS_PER_PAPER, sleep, testPaperDelayMs } from "./safety.js";
 
 export interface Config extends MonitorConfig {
   dataDir: string;
@@ -47,27 +49,51 @@ export function loadConfig(env: NodeJS.ProcessEnv, cwd: string = process.cwd()):
  * A blocked paper is never summarised. A failed download or a failed LLM
  * call marks that paper failed and the run continues. Nothing here sends,
  * posts, or pays anything.
+ *
+ * The kill switch is checked before every paper and before every tool
+ * call (ingest, summarise). When it fires, the run stops at once: no
+ * further paper is touched, no LLM call is made, and the run is recorded
+ * with killed: true. Caps enforced here: at most 10 papers per run
+ * (MAX_PAPERS_PER_RUN, enforced when the papers are fetched), at most
+ * 1 LLM call per paper.
  */
-export async function runCycle(lib: Library, config: Config): Promise<RunSummary> {
+export async function runCycle(
+  lib: Library,
+  config: Config,
+  killSwitch?: KillSwitch,
+): Promise<RunSummary> {
+  const kill = killSwitch ?? new KillSwitch(config.dataDir);
   const runId = lib.startRun();
   const trace = new Trace(runId, join(config.dataDir, "traces"));
   const errors: string[] = [];
+  let killed = false;
+  let llmCalls = 0;
+
+  // A kill requested before the run starts: do no work at all.
+  if (kill.isKilled()) {
+    killed = true;
+    errors.push("Run stopped by the kill switch before it started.");
+    trace.log("kill", `run ${runId}`, "kill switch active before run start, no work done", "blocked");
+  }
+
   let papers: Awaited<ReturnType<typeof queryArxiv>> = [];
-  try {
-    papers = config.mockMode
-      ? loadMockPapers(config.fixturesDir)
-      : await queryArxiv(config.topic, config.maxResults);
-    trace.log(
-      "watch",
-      config.mockMode ? `fixtures in ${config.fixturesDir}` : `arXiv topic "${config.topic}"`,
-      `${papers.length} papers found`,
-      "ok",
-      { papersFound: papers.length },
-    );
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    errors.push(message);
-    trace.log("watch", config.mockMode ? "fixtures" : "arXiv API", message, "failed");
+  if (!killed) {
+    try {
+      papers = config.mockMode
+        ? loadMockPapers(config.fixturesDir)
+        : await queryArxiv(config.topic, config.maxResults);
+      trace.log(
+        "watch",
+        config.mockMode ? `fixtures in ${config.fixturesDir}` : `arXiv topic "${config.topic}"`,
+        `${papers.length} papers found`,
+        "ok",
+        { papersFound: papers.length },
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      errors.push(message);
+      trace.log("watch", config.mockMode ? "fixtures" : "arXiv API", message, "failed");
+    }
   }
 
   let filed = 0;
@@ -79,6 +105,24 @@ export async function runCycle(lib: Library, config: Config): Promise<RunSummary
   let droppedQuotes = 0;
 
   for (const paper of papers) {
+    // Kill check before every paper, and before every tool call below.
+    if (kill.isKilled()) {
+      killed = true;
+      errors.push("Run stopped by the kill switch mid-run.");
+      trace.log("kill", `run ${runId}`, `stopped before ${paper.arxiv_id}`, "blocked");
+      break;
+    }
+    // Test-only pause between papers so a kill can land mid-run
+    // (TEST_PAPER_DELAY_MS, 0 in normal use).
+    const delay = testPaperDelayMs();
+    if (delay > 0) await sleep(delay);
+    if (kill.isKilled()) {
+      killed = true;
+      errors.push("Run stopped by the kill switch mid-run.");
+      trace.log("kill", `run ${runId}`, `stopped before ${paper.arxiv_id}`, "blocked");
+      break;
+    }
+
     const existing = lib.getPaperByArxivId(paper.arxiv_id);
     // Already filed with a summary, or already blocked/failed: skip it.
     // Filed in Stage 1 with no summary yet: backfill it through Stage 2
@@ -105,6 +149,14 @@ export async function runCycle(lib: Library, config: Config): Promise<RunSummary
       }
     }
     trace.log("file", paper.arxiv_id, isBackfill ? "backfill: already filed, no summary yet" : "filed", "ok");
+
+    // Kill check before the ingest tool call.
+    if (kill.isKilled()) {
+      killed = true;
+      errors.push("Run stopped by the kill switch mid-run.");
+      trace.log("kill", `run ${runId}`, `stopped before ingesting ${paper.arxiv_id}`, "blocked");
+      break;
+    }
 
     // 1. Ingest: PDF to disk, text extracted.
     let ingested;
@@ -156,11 +208,25 @@ export async function runCycle(lib: Library, config: Config): Promise<RunSummary
     // 3. Summarise: mock extractive summaries by default (SUMMARY_MODE=mock).
     // Live LLM summaries need SUMMARY_MODE=llm and a key; that path is
     // untested against real OpenRouter and is not used in this stage.
+    // Kill check before the tool call, and the 1-call-per-paper cap.
+    if (kill.isKilled()) {
+      killed = true;
+      errors.push("Run stopped by the kill switch mid-run.");
+      trace.log("kill", `run ${runId}`, `stopped before summarising ${paper.arxiv_id}`, "blocked");
+      break;
+    }
     try {
+      const useLlm = config.summaryMode === "llm" && !config.mockMode;
+      if (useLlm) {
+        llmCalls += 1;
+        if (llmCalls > papers.length * MAX_LLM_CALLS_PER_PAPER) {
+          throw new Error(`LLM call cap exceeded: more than ${MAX_LLM_CALLS_PER_PAPER} call per paper`);
+        }
+      }
       const summary =
-        config.summaryMode === "mock" || config.mockMode
-          ? extractiveSummary(ingested.text)
-          : await summariseWithLlm(ingested.text, paper.title, config.llm);
+        useLlm
+          ? await summariseWithLlm(ingested.text, paper.title, config.llm)
+          : extractiveSummary(ingested.text);
       verifiedQuotes += summary.quotes.length;
       droppedQuotes += summary.droppedQuotes.length;
       lib.updatePaper(paperId, { summary: summary.bullets, summarySource: summary.source });
@@ -199,14 +265,14 @@ export async function runCycle(lib: Library, config: Config): Promise<RunSummary
     verifiedQuotes,
     droppedQuotes,
     errors,
-    killed: false,
+    killed,
   };
   lib.finishRun(runId, summary);
   trace.log(
     "run-summary",
     `run ${runId}`,
-    `${papers.length} found, ${filed} filed, ${updated} updated, ${blocked} blocked, ${failed} failed, ${duplicates} skipped, ${verifiedQuotes} verified quotes, ${droppedQuotes} dropped`,
-    errors.length > 0 ? "failed" : "ok",
+    `${papers.length} found, ${filed} filed, ${updated} updated, ${blocked} blocked, ${failed} failed, ${duplicates} skipped, ${verifiedQuotes} verified quotes, ${droppedQuotes} dropped, killed: ${killed}`,
+    killed ? "blocked" : errors.length > 0 ? "failed" : "ok",
     { ...summary },
   );
   return summary;
@@ -223,6 +289,7 @@ function printSummary(mode: string, config: Config, summary: RunSummary): void {
   console.log(`  Papers failed: ${summary.failed}`);
   console.log(`  Verified quotes: ${summary.verifiedQuotes}`);
   console.log(`  Dropped quotes: ${summary.droppedQuotes}`);
+  if (summary.killed) console.log("  Killed: yes — stopped by the kill switch");
   if (summary.errors.length > 0) {
     console.log(`  Errors: ${summary.errors.join("; ")}`);
   }
@@ -242,6 +309,8 @@ function usage(): void {
   console.log("  npm run dev    Run one watch cycle (mock mode by default)");
   console.log("  npm run brief  Build the Friday brief from papers filed since the last brief");
   console.log("  npm run serve  Start the monitor server (GET /status, GET /, GET /library, GET /briefs)");
+  console.log("  npm run kill       Stop any running cycle at once (POST /kill does the same)");
+  console.log("  npm run reset-kill Clear the kill flag so a new run can start (never automatic)");
   console.log("\nEnvironment (see .env.example):");
   console.log("  TOPIC, MOCK_MODE, ARXIV_MAX_RESULTS, PORT");
   console.log("  SUMMARY_MODE=mock (default, extractive summaries, no LLM) or llm (live summaries, untested)");
@@ -252,6 +321,23 @@ async function main(): Promise<void> {
   const command = process.argv[2];
   const config = loadConfig(process.env);
   const dbPath = join(config.dataDir, "library.db");
+
+  // Kill switch commands: explicit operator actions, never automatic.
+  if (command === "kill") {
+    const kill = new KillSwitch(config.dataDir);
+    const info = kill.requestKill(process.argv[3] ?? "operator kill via CLI");
+    console.log(`PaperTrail — kill switch active (KILL file: ${kill.filePath})`);
+    console.log(`  Requested at: ${info.at}`);
+    console.log(`  Reason: ${info.reason}`);
+    console.log("  Running cycles stop at once. Clear it with: npm run reset-kill");
+    return;
+  }
+  if (command === "reset-kill") {
+    const kill = new KillSwitch(config.dataDir);
+    const had = kill.clearKill();
+    console.log(had ? "PaperTrail — kill switch cleared, new runs can start." : "PaperTrail — kill switch was not active.");
+    return;
+  }
 
   if (command === "run") {
     const lib = new Library(dbPath);
@@ -277,9 +363,11 @@ async function main(): Promise<void> {
 
   if (command === "serve") {
     const lib = new Library(dbPath);
+    const kill = new KillSwitch(config.dataDir);
     const server = startMonitor(lib, config, {
-      runCycle: () => runCycle(lib, config),
+      runCycle: () => runCycle(lib, config, kill),
       buildBrief: () => buildBrief(lib, { briefsDir: config.briefsDir, topic: config.topic }),
+      killSwitch: kill,
     });
     const shutdown = () => {
       server.close(() => {

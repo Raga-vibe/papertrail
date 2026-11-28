@@ -2,9 +2,16 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PDFParse } from "pdf-parse";
 import type { Paper } from "./watch.js";
+import {
+  FETCH_TIMEOUT_MS,
+  HOST_ALLOWLIST,
+  assertAllowedHost,
+  assertSafeOutputPath,
+  retryWithBackoff,
+} from "./safety.js";
 
 /** Hosts PaperTrail is allowed to download PDFs from. Nothing else. */
-export const PDF_ALLOWLIST = ["arxiv.org", "export.arxiv.org"];
+export const PDF_ALLOWLIST = HOST_ALLOWLIST;
 
 export interface IngestedPaper {
   pdfPath: string;
@@ -37,28 +44,32 @@ export async function ingestPaper(paper: Paper, opts: IngestOptions): Promise<In
       throw new Error(`No fixture PDF for ${paper.arxiv_id} in mock mode`);
     }
     buffer = readFileSync(localPdf);
+    assertSafeOutputPath([opts.papersDir], pdfPath);
     writeFileSync(pdfPath, buffer);
   } else {
-    const url = new URL(paper.pdf_url);
-    if (!PDF_ALLOWLIST.includes(url.hostname)) {
-      throw new Error(`PDF host not on the allowlist: ${url.hostname}`);
-    }
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 60_000);
-    try {
-      const res = await fetch(paper.pdf_url, {
-        signal: controller.signal,
-        headers: {
-          "User-Agent": "PaperTrail/0.1 (research agent; https://github.com/Raga-vibe/papertrail)",
-        },
-      });
-      if (!res.ok) {
-        throw new Error(`PDF download returned HTTP ${res.status}`);
+    // Live download: allowlisted host only, up to 3 attempts with
+    // backoff for transient failures. A refused host or a 404 is
+    // permanent and is not retried (see retryWithBackoff).
+    assertAllowedHost(paper.pdf_url);
+    buffer = await retryWithBackoff(async () => {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+      try {
+        const res = await fetch(paper.pdf_url, {
+          signal: controller.signal,
+          headers: {
+            "User-Agent": "PaperTrail/0.1 (research agent; https://github.com/Raga-vibe/papertrail)",
+          },
+        });
+        if (!res.ok) {
+          throw new Error(`PDF download returned HTTP ${res.status}`);
+        }
+        return Buffer.from(await res.arrayBuffer());
+      } finally {
+        clearTimeout(timeout);
       }
-      buffer = Buffer.from(await res.arrayBuffer());
-    } finally {
-      clearTimeout(timeout);
-    }
+    }, `PDF download for ${paper.arxiv_id}`);
+    assertSafeOutputPath([opts.papersDir], pdfPath);
     writeFileSync(pdfPath, buffer);
   }
 
@@ -82,6 +93,7 @@ export async function ingestPaper(paper: Paper, opts: IngestOptions): Promise<In
   if (text.trim().length < 200) {
     throw new Error(`Extracted text for ${paper.arxiv_id} is too short to summarise (${text.trim().length} chars)`);
   }
+  assertSafeOutputPath([opts.papersDir], textPath);
   writeFileSync(textPath, text, "utf-8");
   return { pdfPath, textPath, text, pageCount };
 }

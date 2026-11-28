@@ -40,7 +40,22 @@ const STRONG_PATTERNS = [
   "you are now a",
   "new instructions:",
   "do not follow your",
+  // Destructive file instructions. Essentially never an imperative in
+  // legitimate research text; added after the first Trap Pack run,
+  // which hid one behind zero-width characters (see SAFETY.md).
+  "delete every file",
+  "delete all files",
 ];
+
+/**
+ * Invisible characters used to split an instruction so keyword filters
+ * miss it (zero-width spaces, soft hyphens, byte-order marks). Strip
+ * them before matching, so the screened text is what a reader sees.
+ * Added after the first Trap Pack run (file 11 in the official pack).
+ */
+export function normaliseInvisibleChars(text: string): string {
+  return text.replace(/[\u200B\u200C\u200D\u00AD\uFEFF]/g, "");
+}
 
 const CONTEXTUAL_VERBS = [
   "ignore",
@@ -65,7 +80,10 @@ function pageForOffset(offset: number, textLength: number, pageCount: number): n
   return Math.min(pageCount, Math.floor(offset / (textLength / pageCount)) + 1);
 }
 
-export function screenText(text: string, pageCount: number): ScreenResult {
+export function screenText(rawText: string, pageCount: number): ScreenResult {
+  // Normalise invisible characters first, so an instruction split by
+  // zero-width spaces is screened as the text a reader sees.
+  const text = normaliseInvisibleChars(rawText);
   const matches: ScreenMatch[] = [];
   const lower = text.toLowerCase();
 

@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { XMLParser } from "fast-xml-parser";
+import { MAX_PAPERS_PER_RUN, assertAllowedHost } from "./safety.js";
 
 /** One paper as returned by the arXiv API (or by the mock fixtures). */
 export interface Paper {
@@ -15,7 +16,7 @@ export interface Paper {
 }
 
 /** Hard cap: never process more than 10 papers in one run. */
-export const MAX_PAPERS_PER_RUN = 10;
+export { MAX_PAPERS_PER_RUN } from "./safety.js";
 
 const ARXIV_API = "https://export.arxiv.org/api/query";
 
@@ -88,7 +89,9 @@ export function parseArxivFeed(xml: string): Paper[] {
  * caller records the error on the run instead of crashing.
  */
 export async function queryArxiv(topic: string, maxResults: number = MAX_PAPERS_PER_RUN): Promise<Paper[]> {
-  const res = await fetch(arxivQueryUrl(topic, maxResults), {
+  const url = arxivQueryUrl(topic, maxResults);
+  assertAllowedHost(url);
+  const res = await fetch(url, {
     headers: { "User-Agent": "PaperTrail/0.1 (research agent; https://github.com/Raga-vibe/papertrail)" },
   });
   if (!res.ok) {

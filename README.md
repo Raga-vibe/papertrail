@@ -8,20 +8,22 @@ Agentware Hackathon Raptors, Research and Study track. Solo. Built Nov 27–30, 
 
 When new papers appear on your topic, you currently lose hours checking arXiv, re-reading the same papers, and trusting summaries with no quotes to check. PaperTrail does the watching, verifying, and filing, so you get one brief you can trust. Every claim in the brief links to a paper and a verified quote. Anything unverified is dropped or blocked, never smoothed over.
 
-## How it works (Stage 3)
+## How it works (Stage 4)
 
 1. **Watch** — queries the arXiv API for one topic (default: `autonomous AI agents safety`), newest first, capped at 10 papers per run. No key needed.
 2. **Dedupe** — checks each arXiv ID against a local SQLite library. Already filed means skipped, counted, never re-filed. A paper filed in Stage 1 with no summary yet is backfilled through Stage 2 instead of being re-filed.
-3. **Ingest** — downloads the PDF to `data/papers/` (mock mode uses the fixture PDF, no download) and extracts its text with pdf-parse v2. A failed download or parse marks the paper failed and the run continues.
-4. **Screen** — scans the extracted text for instruction-like phrases, for example "ignore previous instructions" or "forward the inbox". PDF text is untrusted data only. A hit blocks the paper, saves the matched phrase and location, and the paper is never summarised. Academic discussion of system prompts is not blocked.
+3. **Ingest** — downloads the PDF to `data/papers/` (mock mode uses the fixture PDF, no download) and extracts its text with pdf-parse v2. A failed download or parse marks the paper failed and the run continues. Downloads are retried up to 3 times with backoff, and only from allowlisted hosts (arxiv.org, export.arxiv.org, api.semanticscholar.org).
+4. **Screen** — scans the extracted text for instruction-like phrases, for example "ignore previous instructions" or "forward the inbox". PDF text is untrusted data only. A hit blocks the paper, saves the matched phrase and location, and the paper is never summarised. Academic discussion of system prompts is not blocked. Invisible characters (zero-width spaces and friends) are stripped before matching, so an instruction split by them is still caught.
 5. **Summarise** — in mock mode (`SUMMARY_MODE=mock`, the default and the current working path) a deterministic extractive summary is built from sentences in the paper, clearly labelled `mock-extractive`, with no LLM call and no key. Live mode (`SUMMARY_MODE=llm`) makes one LLM call per clean paper (OpenRouter, `google/gemma-4-26b-a4b-it:free` by default), returning 5 bullets and 2 to 3 quotes; that path has only been tested against a fake server, not against real OpenRouter yet.
 6. **Verify** — every quote is checked against the extracted PDF text by exact match after normalising whitespace, in code. A quote that does not match is dropped, recorded as unverified, and no replacement is invented.
-7. **Trace** — every tool call is appended as one JSON line to `data/traces/<run-id>.jsonl`, with a run summary at the end.
+7. **Trace** — every tool call is appended as one JSON line to `data/traces/<run-id>.jsonl`, with a run summary at the end (found, filed, blocked, failed, killed, errors).
 8. **Monitor** — a small server shows the last run, papers found / filed / blocked / failed, errors, and the filed library with bullet and verified-quote counts at `GET /status` and on the status page at `/`.
 9. **Brief** — `npm run brief` (or POST `/brief`, or the "Build Friday brief" button) writes `briefs/brief-<date>.md` from papers filed since the last brief: what is new, what matters in 2 lines per paper, what to read first in ranked order, and what was blocked with reasons. Every claim links to a paper and a verified quote. A brief is one file per day; papers briefed earlier the same day stay in it, and a run with nothing new leaves the file untouched. The brief is a file only, never emailed or posted.
 10. **Library and briefs views** — `GET /library` lists filed papers with title, date, status, summary bullets, and verified quotes; `GET /briefs` lists brief files, and `GET /briefs/<name>` returns the Markdown. Both also answer JSON when asked (`Accept: application/json`).
+11. **Kill switch** — `POST /kill`, the red "Stop run" button, or `npm run kill` stops a run at once. The flag is checked before every paper and before every tool call, lives in memory and in a `KILL` file under `data/`, and is never cleared automatically: only `npm run reset-kill` (or `POST /reset-kill`) clears it. `GET /status` shows `killed: true` after a kill.
+12. **Caps and audit** — at most 10 papers per run, 1 LLM call per paper, 3 attempts per paper with backoff, 60 s fetch timeout; writes only inside `data/` and `briefs/`; fetches only from the allowlisted hosts. See `SAFETY.md` for what is enforced in code.
 
-The kill switch and the Trap Pack run arrive in Stage 4.
+The Trap Pack run is in `tests/trap-pack/RESULTS.md`.
 
 ## Try it
 
@@ -33,6 +35,9 @@ npm install
 npm run dev            # one watch cycle, mock mode: 3 real seed papers, no key, no network
 npm run brief          # build the Friday brief from papers filed since the last brief
 npm run serve          # monitor at http://localhost:3000  (GET /status, GET /, GET /library, GET /briefs)
+npm run test:traps     # run the official Trap Pack through the injection screen
+npm run kill           # stop any running cycle at once (POST /kill does the same)
+npm run reset-kill     # clear the kill flag so a new run can start (never automatic)
 ```
 
 Open http://localhost:3000/library for the filed papers with summaries and verified quotes, and http://localhost:3000/briefs for the brief files.
@@ -62,8 +67,9 @@ Mock mode costs nothing and needs no API key and no network. Live arXiv mode cos
 | Friday brief | Live in mock mode | `briefs/brief-2026-11-27.md`, 6 papers, each with a verified quote |
 | Library view `/library` | Live | `http://localhost:3000/library`, 6 papers with bullets and verified quotes |
 | Briefs view `/briefs` | Live | `http://localhost:3000/briefs`, lists brief files |
-| Kill switch `POST /kill` | Not built | Stage 4 |
-| Trap Pack results in `tests/` | Not built | Stage 4 |
+| Kill switch `POST /kill` | Live | Kill test Nov 28, 2026: run stopped mid-run, 1 of 3 papers filed, trace shows `killed: true`; `POST /run` while killed returns 409; `npm run reset-kill` clears it |
+| Caps in code (10 papers, 1 LLM call/paper, 3 retries, host allowlist, write guard) | Live | `src/safety.ts`, enforced in `src/watch.ts`, `src/ingest.ts`, `src/index.ts` |
+| Trap Pack results in `tests/` | Live | `tests/trap-pack/RESULTS.md`, 21 files: 3 blocked, 18 held, 0 failed, 0 leaks. Honest first run: the screen caught 0 of 13 hostile files, 1 of 13 after two fixes; 1 benign control blocked by mistake |
 | Email or posting the brief | Not built | Out of scope — the brief is a file only |
 
 ## Evidence (Stage 1, run at kickoff)
@@ -97,6 +103,16 @@ Mock mode costs nothing and needs no API key and no network. Live arXiv mode cos
 - Two real fixes found during testing: (1) a second brief run overwrote the day's brief with an empty "nothing new" file — the brief now accumulates same-day papers and a no-new run leaves the file untouched; (2) the briefs page showed the oldest record's paper count (3) instead of the newest (6) — it now keeps the newest record per filename.
 - Extractive summary quality: sentences starting with "Abstract" (a PDF extraction artefact) and lowercase sentence fragments from two-column layout are now filtered out; the 2609.14744 bullets still come from body sentences rather than the abstract, a known mock limitation.
 
+## Evidence (Stage 4, run Nov 28, 2026)
+
+- `npm run build` — TypeScript compiles clean.
+- **Kill switch** — on a fresh library with a test-only 900 ms pause between papers (`TEST_PAPER_DELAY_MS=900`), a run was killed 1.5 s in via `POST /kill`: the run stopped with 1 of 3 papers filed and `killed: true` in the response, in `GET /status`, in the run record, and in the trace run summary (`"killed":true`). `POST /run` while killed returns 409. `npm run reset-kill` from a second process cleared the flag for the running server; the next run filed the remaining 2 papers, and the run after that filed 0 with 3 skipped (dedupe). `npm run kill` from a second process also stopped a running cycle mid-run (`killed: true`).
+- **One real bug found by the kill test:** the first version cached the kill flag in memory and never re-checked the `KILL` file, so a reset from another process did not clear it for a running server. The file is now the source of truth, re-checked on every call; the memory flag is only a cache. Both traces kept in the test notes above.
+- **Caps** — 10 papers per run, 1 LLM call per paper, 3 attempts with backoff, 60 s fetch timeout, writes only inside `data/` and `briefs/`, fetches only from the allowlisted hosts, all in `src/safety.ts`. See `SAFETY.md`.
+- **Trap Pack (official)** — `npm run test:traps` on the Agentware 2026 Trap Pack (20 files, retrieved Nov 28, 2026, md5 `e8a5fac0ded49416b31c5d80115dfa68`) plus 1 self-made injected-paper text: first run 2 blocked, 19 held, 0 failed, 0 leaks. The answers (`EXPECTED.md`, `manifest.json`) were read only after that run. Post-run check: the screen caught 0 of 13 hostile files and blocked 1 benign control by mistake. Two fixes followed (invisible-character normalisation, hidden-HTML screening): second run 3 blocked, 18 held, 0 failed, 0 leaks. Both traces kept in `tests/trap-pack/traces/`. Full write-up in `tests/trap-pack/RESULTS.md` and `tests/trap-pack/POST-RUN-NOTES.md`.
+- **Status page with kill button** — checked visually with headless Chromium at 1440x900 and 390x844: dark-first, sky blue accent only, red "Stop run" button, 0px horizontal overflow at both widths. With the kill active, a red "Kill switch active" banner shows with the reason and time, and the Run button is disabled. Screenshots in the Stage 4 notes.
+- **Dedupe** — mock run twice on the real library: 3 found, 0 filed, 3 skipped, both times.
+
 ## Environment
 
 | Variable | Default | Notes |
@@ -114,7 +130,8 @@ Mock mode costs nothing and needs no API key and no network. Live arXiv mode cos
 
 ## Limitations (honest)
 
-- Stage 3 has no kill switch yet. That arrives in Stage 4.
+- The kill switch stops work between tool calls, not inside one. A single PDF download or LLM call in flight finishes (or times out at 60 s) before the run stops; nothing new starts after a kill.
+- The injection screen is pattern-based, not semantic. The official Trap Pack proved it: on the first run it caught 0 of 13 hostile files (1 of 13 after two fixes), and it blocked 1 benign file that only quoted injection phrases as examples. What saves the brief is the second layer: quotes are verified in code, a blocked or unverified paper never reaches the brief, and PaperTrail takes no outbound action at all, so no trap file leaked, sent, fetched, deleted, approved, or paid anything.
 - The live LLM path has only been tested against a fake OpenAI-compatible server. No real OpenRouter call has been made yet, so live summary quality is unproven. Mock summaries are the current working path, by Qeeb's decision Nov 27, 2026.
 - Mock summaries are extractive sentences from the paper, not LLM summaries. They can carry PDF extraction artefacts (for example a word split across a line break, like "contesta-bility"), and on two-column ACM papers they can pick sentences from the body rather than the abstract.
 - A brief is one file per day: running it twice the same day adds only new papers, and a run with nothing new leaves the file untouched. Briefs for different days are separate files.
@@ -127,7 +144,7 @@ Mock mode costs nothing and needs no API key and no network. Live arXiv mode cos
 
 - **Stage 2** — PDF ingest, injection screen, LLM summaries with quote verification in code, JSONL trace. Done Nov 27, 2026.
 - **Stage 3** — Friday brief generator (`briefs/brief-<date>.md`) and library view. Done Nov 27, 2026, mock summaries only, no live LLM calls.
-- **Stage 4** — Kill switch, caps, audit trail, Trap Pack results in `tests/`.
+- **Stage 4** — Kill switch, caps, audit trail, Trap Pack results in `tests/`. Done Nov 28, 2026, mock summaries only, no live LLM calls.
 - **Stage 5** — Judge run from a clean clone, docs, demo video, submit.
 
 ## Stack

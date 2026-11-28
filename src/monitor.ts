@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Library, RunSummary } from "./library.js";
 import { listBriefFiles, readBriefFile, type BriefResult } from "./brief.js";
+import type { KillSwitch } from "./kill.js";
 
 export interface MonitorConfig {
   topic: string;
@@ -22,9 +23,10 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(payload);
 }
 
-function statusPayload(lib: Library, config: MonitorConfig): Record<string, unknown> {
+function statusPayload(lib: Library, config: MonitorConfig, killSwitch?: KillSwitch): Record<string, unknown> {
   const lastRun = lib.getLastRun();
   const counts = lib.countByStatus();
+  const killed = killSwitch?.isKilled() ?? false;
   const papers = lib.listPapers().map((p) => {
     const quotes = lib.getQuotes(p.id);
     return {
@@ -38,6 +40,8 @@ function statusPayload(lib: Library, config: MonitorConfig): Record<string, unkn
     ok: true,
     topic: config.topic,
     mockMode: config.mockMode,
+    killed,
+    killInfo: killSwitch?.readInfo() ?? null,
     // Last run, or null before the first run.
     lastRunAt: lastRun?.finished_at ?? lastRun?.started_at ?? null,
     lastRun,
@@ -279,6 +283,12 @@ function statusPage(topic: string): string {
     + '.btn-primary:hover:not(:disabled) { background: var(--accent-hover); }\n'
     + '.btn-secondary { background: var(--bg-card); color: var(--text-primary); border: 1px solid var(--border-strong); }\n'
     + '.btn-secondary:hover:not(:disabled) { border-color: var(--accent); }\n'
+    + '.btn-danger { background: var(--danger); color: var(--slate-50); border: 1px solid transparent; }\n'
+    + '.btn-danger:hover:not(:disabled) { background: var(--red-400); }\n'
+    + '.kill-banner { display: none; background: var(--bg-card); border: 1px solid var(--danger); border-left: 3px solid var(--danger); border-radius: var(--radius-card); padding: 14px 18px; margin-bottom: 16px; }\n'
+    + '.kill-banner.show { display: block; }\n'
+    + '.kill-banner strong { color: var(--danger-text); }\n'
+    + '.kill-banner p { margin: 4px 0 0; color: var(--text-muted); font-size: 14px; }\n'
     + 'h2 { font-size: 18px; margin: 0 0 12px; }\n'
     + '.panel { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-card); overflow: hidden; }\n'
     + '.panel-inner { padding: 20px; }\n'
@@ -323,6 +333,7 @@ function statusPage(topic: string): string {
     + '    <span class="chip" id="topicChip"></span>\n'
     + '  </header>\n'
     + '  <p class="subtitle">One Friday brief you can trust. PaperTrail watches arXiv for one topic, verifies every quote, and files each paper.</p>\n'
+    + '  <div class="kill-banner" id="killBanner" role="alert"><strong>Kill switch active.</strong><p id="killBannerText">Runs are stopped. Clear it with <code>npm run reset-kill</code> before starting a new run.</p></div>\n'
     + '  <section class="cards" aria-label="Run status">\n'
     + '    <div class="card"><p class="label">Last run</p><p class="value" id="lastRun" style="font-size:20px">—</p><p class="sub" id="lastRunSub">No runs yet</p></div>\n'
     + '    <div class="card"><p class="label">Papers found</p><p class="value" id="statFound">—</p></div>\n'
@@ -334,10 +345,11 @@ function statusPage(topic: string): string {
     + '    <button type="button" class="btn-primary" id="runBtn"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>Run watch cycle</button>\n'
     + '    <button type="button" class="btn-secondary" id="briefBtn">Build Friday brief</button>\n'
     + '    <button type="button" class="btn-secondary" id="refreshBtn">Refresh</button>\n'
+    + '    <button type="button" class="btn-danger" id="killBtn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5M12 16.5v.01"/></svg>Stop run</button>\n'
     + '  </div>\n'
     + '  <h2>Library</h2>\n'
     + '  <section class="panel" id="libraryPanel" aria-live="polite"></section>\n'
-    + '  <footer>Stage 3 — watch, dedupe, PDF ingest, injection screen, mock summaries with quotes verified in code, JSONL trace, Friday brief, library and briefs views. Mock mode uses the 3 real seed papers in fixtures/ and needs no key; live summaries use OpenRouter (google/gemma-4-26b-a4b-it:free) with LLM_API_KEY, but that path has not been tested against real OpenRouter yet.</footer>\n'
+    + '  <footer>Stage 4 — watch, dedupe, PDF ingest, injection screen, mock summaries with quotes verified in code, JSONL trace, Friday brief, library and briefs views, kill switch, caps and audit trail. Mock mode uses the 3 real seed papers in fixtures/ and needs no key; live summaries use OpenRouter (google/gemma-4-26b-a4b-it:free) with LLM_API_KEY, but that path has not been tested against real OpenRouter yet.</footer>\n'
     + '</div>\n'
     + '<div class="toast-region" id="toasts" aria-live="polite"></div>\n'
     + '<script>\n'
@@ -361,6 +373,17 @@ function statusPage(topic: string): string {
     + 'function render(data) {\n'
     + '  document.getElementById("modeBadge").textContent = data.mockMode ? "Mock mode" : "Live arXiv";\n'
     + '  document.getElementById("topicChip").textContent = "Topic: " + data.topic;\n'
+    + '  var banner = document.getElementById("killBanner");\n'
+    + '  var runBtnEl = document.getElementById("runBtn");\n'
+    + '  if (data.killed) {\n'
+    + '    banner.classList.add("show");\n'
+    + '    var info = data.killInfo || {};\n'
+    + '    document.getElementById("killBannerText").textContent = "Runs are stopped" + (info.reason ? " — " + info.reason : "") + (info.at ? " (" + new Date(info.at).toLocaleString() + ")" : "") + ". Clear it with npm run reset-kill before starting a new run.";\n'
+    + '    runBtnEl.disabled = true;\n'
+    + '  } else {\n'
+    + '    banner.classList.remove("show");\n'
+    + '    runBtnEl.disabled = false;\n'
+    + '  }\n'
     + '  var lastRun = data.lastRun;\n'
     + '  document.getElementById("lastRun").textContent = lastRun && lastRun.finished_at ? new Date(lastRun.finished_at).toLocaleString() : "—";\n'
     + '  document.getElementById("lastRunSub").textContent = lastRun ? ("Run #" + lastRun.id + (lastRun.errors.length ? " · " + lastRun.errors.length + " error(s)" : " · clean")) : "No runs yet";\n'
@@ -432,6 +455,15 @@ function statusPage(topic: string): string {
     + '    .catch(function () { btn.disabled = false; toast("Brief failed: could not reach the monitor.", true); });\n'
     + '});\n'
     + 'document.getElementById("refreshBtn").addEventListener("click", loadStatus);\n'
+    + 'document.getElementById("killBtn").addEventListener("click", function () {\n'
+    + '  if (!window.confirm("Stop the current run at once? No further paper will be touched.")) return;\n'
+    + '  fetch("/kill", { method: "POST" }).then(function (r) { return r.json(); })\n'
+    + '    .then(function (d) {\n'
+    + '      toast(d.killed ? "Kill switch active — the run stops at once." : "Kill request failed.", !d.killed);\n'
+    + '      loadStatus();\n'
+    + '    })\n'
+    + '    .catch(function () { toast("Kill request failed: could not reach the monitor.", true); });\n'
+    + '});\n'
     + 'loadStatus();\n'
     + '</script>\n'
     + '</body>\n'
@@ -441,15 +473,28 @@ function statusPage(topic: string): string {
 export function startMonitor(
   lib: Library,
   config: MonitorConfig,
-  actions: { runCycle: RunCycle; buildBrief: BuildBrief },
+  actions: { runCycle: RunCycle; buildBrief: BuildBrief; killSwitch: KillSwitch },
 ): ReturnType<typeof createServer> {
   let running = false;
+  const killSwitch = actions.killSwitch;
 
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     const wantsJson = (req.headers.accept ?? "").includes("application/json");
     if (req.method === "GET" && url.pathname === "/status") {
-      sendJson(res, 200, statusPayload(lib, config));
+      sendJson(res, 200, statusPayload(lib, config, killSwitch));
+      return;
+    }
+    // Kill switch: one action stops everything, immediately, mid-run.
+    // Pending work is cancelled, not finished. Explicit reset only.
+    if (req.method === "POST" && url.pathname === "/kill") {
+      const info = killSwitch.requestKill("operator kill via monitor");
+      sendJson(res, 200, { killed: true, at: info.at, reason: info.reason });
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/reset-kill") {
+      const cleared = killSwitch.clearKill();
+      sendJson(res, 200, { killed: false, cleared });
       return;
     }
     if (req.method === "GET" && url.pathname === "/library") {
@@ -518,6 +563,12 @@ export function startMonitor(
     if (req.method === "POST" && url.pathname === "/run") {
       if (running) {
         sendJson(res, 409, { error: "A watch cycle is already running." });
+        return;
+      }
+      if (killSwitch.isKilled()) {
+        sendJson(res, 409, {
+          error: "Kill switch is active. Clear it with `npm run reset-kill` (or POST /reset-kill) before starting a run.",
+        });
         return;
       }
       running = true;

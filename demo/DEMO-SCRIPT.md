@@ -1,6 +1,6 @@
 # Demo script - PaperTrail (max 3 minutes)
 
-One full unattended run: trigger to brief, no keyboard touch in the middle. Recorded by the builder on his own Windows PC. Mock mode is labelled simulated wherever it is used. If arXiv or the network fails mid-take, use mock mode and say so on camera: a labelled backup is honest, an unlabelled one is not.
+One full unattended run: trigger to brief, no keyboard touch in the middle. Mock mode is labelled simulated wherever it is used. If arXiv or the network fails mid-take, use mock mode and say so on camera: a labelled backup is honest, an unlabelled one is not.
 
 ## Before recording - checklist
 

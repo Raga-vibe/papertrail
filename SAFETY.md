@@ -147,7 +147,7 @@ an injected-paper text the official pack has no PDF equivalent for.
   1 dropped. One paper first hit a 429 on Groq's 8,000 tokens/min
   free cap and succeeded after the 65s retry wait. No OpenRouter call
   has been run yet. Mock summaries are the current working path, by
-  the builder's decision. A live run that fails marks the paper
+  my decision. A live run that fails marks the paper
   failed and keeps going.
 - **Mock extractive summaries can carry PDF extraction artefacts**
   (a word split across a line break, body sentences picked over the

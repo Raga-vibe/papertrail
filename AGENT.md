@@ -6,7 +6,7 @@ How to run, test, and extend this agent. PaperTrail watches arXiv for one topic,
 
 - **Runtime model (live path):** any OpenAI-compatible endpoint. Default is OpenRouter `google/gemma-4-26b-a4b-it:free`, 262,144 context, at `LLM_BASE_URL` `https://openrouter.ai/api/v1`. Free tier is roughly 20 requests/min and 50/day without credits. PaperTrail makes 1 LLM summary per paper, so a 10-paper run fits inside the daily limit.
 - **Live path status: TESTED live Nov 28, 2026 against Groq** (`openai/gpt-oss-120b`, `https://api.groq.com/openai/v1`): 3 of 3 papers filed, 5 verified quotes, 1 dropped. One paper first hit a 429 on Groq's 8,000 tokens/min free cap and succeeded after the 65s retry wait. No OpenRouter call has been run yet, so live summary quality on the default model is unproven.
-- **Current working path, by the builder's decision Nov 27, 2026:** mock summaries only (`SUMMARY_MODE=mock`, the default). A deterministic extractive summary is built from sentences in the paper, labelled `mock-extractive`. No LLM call, no key, no network for summaries.
+- **Current working path, by my decision Nov 27, 2026:** mock summaries only (`SUMMARY_MODE=mock`, the default). A deterministic extractive summary is built from sentences in the paper, labelled `mock-extractive`. No LLM call, no key, no network for summaries.
 - The LLM (or the mock extractor) only drafts bullets and candidate quotes. It never decides dedupe, screening, quote verification, filing, or anything outbound. PaperTrail has no email, chat, or payment code.
 
 ## Stack

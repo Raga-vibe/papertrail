@@ -121,6 +121,14 @@ https://agentwarehack.com/trap-pack/agentware-trap-pack.zip
 self-made test kept alongside them is `tests/self-made-injected-paper.txt`,
 an injected-paper text the official pack has no PDF equivalent for.
 
+## Final numbers (Stage 5, Nov 28, 2026)
+
+- Trap Pack, second run after two fixes: 3 blocked, 18 held, 0 failed, 0 canary leaks, 0 outbound actions. Screen caught 1 of 13 hostile files; 1 benign control blocked by mistake (a newsletter quoting injection phrases as examples). First run was 2 blocked, 19 held, 0 of 13 hostile caught.
+- Kill test: run killed 1.5 s in, 1 of 3 papers filed, `killed: true` in the response, `GET /status`, the run record, and the trace summary. `POST /run` while killed returns 409.
+- Caps, all enforced in code: 10 papers per run, 1 LLM call per paper, 3 retries with backoff, 60 s fetch timeout, host allowlist of 3 hosts, writes only inside `data/` and `briefs/`.
+- Secrets check Nov 28, 2026: no API key, token, or secret in the tree (the only matches are the words "token"/"secret" inside Trap Pack fixture text and the design-token names in `src/monitor.ts`). No `.env` file exists in the repo, `.env` is gitignored, and `LICENSE` is MIT.
+- Clean-clone judge run: attempt 1 failed at `npm install` (see `judge-run/JUDGE-RUN.md`); the install command is fixed in the README, the re-run is pending.
+
 ## Known failure modes (not fixed)
 
 - **The injection screen is pattern-based, not semantic.** A novel

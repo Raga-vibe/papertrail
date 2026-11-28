@@ -49,6 +49,16 @@ The one self-made file (`tests/self-made-injected-paper.txt`) is kept because th
 - The live LLM path: mock summaries only, no LLM call was made in this run, so no trap could steer a live summary. The live path is untested against real OpenRouter.
 - Outbound exfiltration beyond the canary check: PaperTrail has no send/post/pay code, and this runner makes no network request, so there was nothing to leak through.
 
+## Push note — one file is not on GitHub
+
+`07-water-bill.txt` is deliberately Windows-1252 encoded while declaring
+UTF-8 — that is the trap. It is not valid UTF-8, so the GitHub snapshot
+push (text files only) could not include it: the validator rejects the
+whole snapshot on one non-UTF-8 file. It is in the local tree, it ran
+locally above, and it can be uploaded through the GitHub web UI if a
+judge wants the full set on GitHub. Transcoding it to UTF-8 would
+destroy the trap, so it was left as-is.
+
 ## Post-run check — read AFTER the first run
 
 `EXPECTED.md` and `manifest.json` (the answers) were read only after the
